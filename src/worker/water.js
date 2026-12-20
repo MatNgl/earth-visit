@@ -1,0 +1,136 @@
+// Les photos aériennes montrent la mer par carrés de couleurs différentes. On redonne à l'eau une teinte
+// continue en dessinant les vrais contours des mers, lacs et rivières par-dessus l'image.
+import { latToY } from '../geo.js'
+import { planetTile } from './buildings.js'
+
+const SIZE = 256
+const OCEAN = 'rgb(14 66 96)'
+const TINT = { ocean: 'rgb(14 66 96 / 60%)', lake: 'rgb(18 66 86 / 56%)', river: 'rgb(20 68 88 / 58%)' }
+
+/**
+ * Trace l'eau de la tuile z/x/y dans un carré de `size` pixels. `paint(type)` est appelé pour chaque tracé.
+ * Renvoie false quand la tuile n'a pas d'eau.
+ */
+export async function traceWater(ctx, { z, x, y, size, flip = false }, paint) {
+  const over = Math.max(0, z - 14)
+  const layer = (await planetTile(z - over, x >> over, y >> over))?.layers.water
+  if (!layer) return false
+  const k = 2 ** over
+  const scale = (size / layer.extent) * k
+  const ox = (x % k) * size
+  const oy = (y % k) * size
+  let drawn = false
+  for (const kind of ['ocean', 'lake', 'river']) {
+    let any = false
+    ctx.beginPath()
+    for (let i = 0; i < layer.length; i++) {
+      const f = layer.feature(i)
+      const c = f.properties.class
+      if (f.type !== 3 || c === 'swimming_pool' || f.properties.brunnel === 'tunnel') continue
+      if ((c === 'ocean' || c === 'river' ? c : 'lake') !== kind) continue
+      for (const ring of f.loadGeometry()) {
+        ring.forEach((p, n) => {
+          const py = p.y * scale - oy
+          ctx[n ? 'lineTo' : 'moveTo'](p.x * scale - ox, flip ? size - py : py)
+        })
+        ctx.closePath()
+      }
+      any = true
+    }
+    if (any) paint(kind)
+    drawn ||= any
+  }
+  return drawn
+}
+
+/**
+ * Masque des vagues d'une tuile de relief (découpage géographique) à partir des vrais contours de l'eau.
+ * Renvoie undefined quand la donnée manque.
+ */
+export async function waveMask({ level, west, south, east, north }) {
+  const z = level + 1
+  const size = 128
+  const x = Math.round(((west + 180) / 360) * 2 ** z)
+  const yTop = latToY(north, z)
+  const yLow = latToY(south, z)
+  const ctx = new OffscreenCanvas(size, size).getContext('2d', { willReadFrequently: true })
+  const scale = size / (yLow - yTop)
+  for (let y = Math.floor(yTop); y < yLow; y++) {
+    const one = new OffscreenCanvas(size, size).getContext('2d')
+    const ok = await traceWater(one, { z, x, y, size }, () => one.fill()).catch(() => null)
+    if (ok === null) return undefined
+    ctx.drawImage(one.canvas, 0, (y - yTop) * scale, size, scale)
+  }
+  const px = ctx.getImageData(0, 0, size, size).data
+  const mask = new Uint8Array(size * size)
+  let sum = 0
+  for (let i = 0; i < mask.length; i++) sum += mask[i] = px[i * 4 + 3]
+  return sum === 0 ? new Uint8Array(1) : sum === mask.length * 255 ? new Uint8Array([1]) : mask
+}
+
+const FIELD = 128
+const fields = new Map()
+
+/** Éloignement de la côte autour d'une tuile z14 : transparent près des terres et dans les ports, opaque au large. */
+function offshore(x, y) {
+  const key = `${x}/${y}`
+  let hit = fields.get(key)
+  if (!hit) {
+    hit = (async () => {
+      const sea = new OffscreenCanvas(FIELD * 3, FIELD * 3).getContext('2d')
+      await Promise.all(Array.from({ length: 9 }, async (_, i) => {
+        const [dx, dy] = [i % 3, Math.floor(i / 3)]
+        const one = new OffscreenCanvas(FIELD, FIELD).getContext('2d')
+        await traceWater(one, { z: 14, x: x + dx - 1, y: y + dy - 1, size: FIELD }, (kind) => kind === 'ocean' && one.fill())
+        sea.drawImage(one.canvas, dx * FIELD, dy * FIELD)
+      }))
+      const land = new OffscreenCanvas(FIELD * 3, FIELD * 3).getContext('2d')
+      land.fillRect(0, 0, FIELD * 3, FIELD * 3)
+      land.globalCompositeOperation = 'destination-out'
+      land.drawImage(sea.canvas, 0, 0)
+      const out = new OffscreenCanvas(FIELD * 3, FIELD * 3).getContext('2d')
+      out.fillStyle = OCEAN
+      out.fillRect(0, 0, FIELD * 3, FIELD * 3)
+      out.globalCompositeOperation = 'destination-out'
+      out.filter = 'blur(14px)'
+      for (let i = 0; i < 3; i++) out.drawImage(land.canvas, 0, 0)
+      return out.canvas
+    })()
+    hit.catch(() => fields.delete(key))
+    fields.set(key, hit)
+    if (fields.size > 40) fields.delete(fields.keys().next().value)
+  }
+  return hit
+}
+
+export async function waterTile({ z, x, y }) {
+  const ctx = new OffscreenCanvas(SIZE, SIZE).getContext('2d')
+  // Cesium attend des ImageBitmap déjà retournées verticalement.
+  const deep = new OffscreenCanvas(SIZE, SIZE).getContext('2d')
+  let ocean = false
+  const drawn = await traceWater(ctx, { z, x, y, size: SIZE, flip: true }, (kind) => {
+    ctx.fillStyle = TINT[kind]
+    ctx.fill()
+    if (kind !== 'ocean') return
+    ocean = true
+    deep.drawImage(ctx.canvas, 0, 0)
+    // Le masque doit être franc : la teinte translucide est empilée jusqu'à devenir opaque.
+    for (let i = 0; i < 3; i++) deep.drawImage(deep.canvas, 0, 0)
+  })
+  if (ocean) {
+    deep.globalCompositeOperation = 'source-in'
+    if (z < 14) {
+      deep.fillStyle = OCEAN
+      deep.fillRect(0, 0, SIZE, SIZE)
+    } else {
+      const k = 2 ** (z - 14)
+      const field = await offshore(Math.floor(x / k), Math.floor(y / k))
+      const part = FIELD / k
+      deep.setTransform(1, 0, 0, -1, 0, SIZE)
+      deep.drawImage(field, FIELD + (x % k) * part, FIELD + (y % k) * part, part, part, 0, 0, SIZE, SIZE)
+    }
+    ctx.globalAlpha = 0.82
+    ctx.drawImage(deep.canvas, 0, 0)
+  }
+  return drawn ? { bitmap: ctx.canvas.transferToImageBitmap() } : null
+}
