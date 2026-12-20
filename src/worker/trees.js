@@ -2,6 +2,19 @@
 import { hash } from './mesh.js'
 
 const BARK = [0.3, 0.24, 0.18]
+const GREENS = {
+  broad: [0.3, 0.41, 0.16], conifer: [0.17, 0.28, 0.16], poplar: [0.32, 0.43, 0.17], palm: [0.35, 0.44, 0.19], bush: [0.33, 0.41, 0.19],
+}
+
+/** La photo donne la clarté et la nuance, l'espèce donne le vert : les ombres bleutées ne teintent plus les feuilles. */
+export function leafColour([r, g, b], kind, seed) {
+  const green = GREENS[kind]
+  const shade = Math.min(0.36, Math.max(0.17, 0.3 * r + 0.59 * g + 0.11 * b)) / (0.3 * green[0] + 0.59 * green[1] + 0.11 * green[2])
+  const own = [Math.min(g * 1.02, Math.max(g * 0.55, r)), g, Math.min(g * 0.62, b)]
+  const tone = 0.86 + hash(seed * 29, 8) * 0.3
+  const warm = (hash(seed * 13, 2) - 0.42) * 0.28
+  return [0, 1, 2].map((i) => (green[i] * shade * 0.6 + own[i] * 0.4) * tone * [1 + warm, 1, 1 - warm][i])
+}
 
 function vertex(m, x, y, z, n, kind, tint, seed, height) {
   return m.vertex([x, y, z], n, [0, 0], [0, height, kind, seed], tint)
@@ -80,20 +93,18 @@ export function species(lat, altitude, arid, roll) {
   const conifers = Math.min(0.85, 0.1 + Math.max(0, altitude - 600) / 1200 + Math.max(0, north - 50) / 30)
   if (roll < conifers) return 'conifer'
   const rest = (roll - conifers) / (1 - conifers)
-  return rest < 0.62 ? 'broad' : rest < 0.74 ? 'poplar' : 'bush'
+  return rest < 0.79 ? 'broad' : rest < 0.84 ? 'poplar' : 'bush'
 }
 
-/** `rich` ajoute le tronc et plusieurs masses de feuillage ; réservé aux quartiers proches. */
+/** `rich` affine le feuillage ; réservé aux quartiers proches. */
 export function addTree(m, { x, y, ground, size, kind, tint, seed, rich }) {
-  const warm = hash(seed * 13, 2) - 0.5
-  const tone = 0.82 + hash(seed * 29, 8) * 0.4
-  const leaf = [tint[0] * tone * (1 + warm * 0.35), tint[1] * tone, tint[2] * tone * (1 - warm * 0.3)]
+  const leaf = leafColour(tint, kind, seed)
   if (kind === 'palm') return palm(m, x, y, ground, size, leaf, seed)
   if (kind === 'bush') return blob(m, x, y, ground + size * 0.45, size * 0.75, size * 1.15, ground, leaf, seed, 5)
   if (kind === 'conifer') {
-    const dark = leaf.map((c, i) => c * [0.72, 0.82, 0.84][i])
+    const dark = leaf
     const h = size * 3.6
-    if (rich) trunk(m, x, y, ground, h * 0.25, 0.3, seed)
+    trunk(m, x, y, ground, h * 0.25, 0.3, seed)
     const tiers = rich ? 4 : 2
     for (let i = 0; i < tiers; i++) {
       const t = i / tiers
@@ -102,17 +113,16 @@ export function addTree(m, { x, y, ground, size, kind, tint, seed, rich }) {
     return
   }
   if (kind === 'poplar') {
-    if (rich) trunk(m, x, y, ground, size, 0.3, seed)
+    trunk(m, x, y, ground, size, 0.3, seed)
     return blob(m, x, y, ground + size * 2.5, size * 0.55, size * 4.2, ground, leaf, seed, 6)
   }
-  if (!rich) return blob(m, x, y, ground + size * 1.25, size, size * 2, ground, leaf, seed, 5)
   trunk(m, x, y, ground, size * 1.1, 0.16 * size, seed)
-  const lobes = 2 + Math.floor(hash(seed, 12) * 3)
+  const lobes = rich ? 2 + Math.floor(hash(seed, 12) * 3) : 2
   for (let i = 0; i < lobes; i++) {
     const a = (i / lobes) * Math.PI * 2 + seed * 11
     const off = size * (0.28 + 0.3 * hash(i, seed * 17))
     const s = size * (0.62 + 0.28 * hash(seed * 7, i + 1))
     const shade = leaf.map((c) => c * (0.88 + 0.24 * hash(i * 2.7, seed)))
-    blob(m, x + Math.cos(a) * off, y + Math.sin(a) * off, ground + size * (1.15 + 0.6 * hash(seed, i * 1.9)), s, s * 1.65, ground, shade, seed + i * 0.17, 5)
+    blob(m, x + Math.cos(a) * off, y + Math.sin(a) * off, ground + size * (1.15 + 0.6 * hash(seed, i * 1.9)), s, s * 1.65, ground, shade, seed + i * 0.17, rich ? 7 : 5)
   }
 }

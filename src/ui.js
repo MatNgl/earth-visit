@@ -13,6 +13,8 @@ const span = Math.log(HIGH / LOW)
 const toScale = (h) => clamp(Math.log(Math.max(h, 1) / LOW) / span, 0, 1)
 const MARKS = [['Orbite', 12000000], ['Station spatiale', 408000], ['Avion de ligne', 11000], ['Oiseau', 350]]
 
+const LIMITS = 'earth-visit:limites'
+
 const plain = (s) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
 
 export class UI {
@@ -24,8 +26,8 @@ export class UI {
   #goal = null
   #searchId = 0
 
-  constructor({ rig, bird, labels, city, wind, globe, photoreal }) {
-    Object.assign(this, { rig, bird, labels, city, wind, globe, photoreal })
+  constructor({ rig, bird, labels, city, wind, globe, photoreal, borders }) {
+    Object.assign(this, { rig, bird, labels, city, wind, globe, photoreal, borders })
     this.#stops()
     this.#gauge()
     this.#search()
@@ -248,6 +250,12 @@ export class UI {
       $('#hour-out').textContent = `${Math.floor(h)} h ${String(Math.round((h % 1) * 60) % 60).padStart(2, '0')}`
     })
     $('#names').addEventListener('change', (e) => (this.labels.visible = e.target.checked))
+    const limits = $('#borders')
+    limits.checked = this.borders.enabled = localStorage.getItem(LIMITS) !== 'non'
+    limits.addEventListener('change', () => {
+      this.borders.enabled = limits.checked
+      localStorage.setItem(LIMITS, limits.checked ? 'oui' : 'non')
+    })
     $('#city').addEventListener('change', (e) => (this.city.enabled = e.target.checked))
     $('#sound').addEventListener('change', () => this.wind.toggle())
 
@@ -309,12 +317,16 @@ export class UI {
     // Après un vol vers Dubaï, le titre reste « Dubaï » même au-dessus d'un de ses quartiers.
     if (this.#goal && !this.rig.flying && distance(lon, lat, this.#goal.lon, this.#goal.lat) > 14000) this.#goal = null
     const place = this.rig.flying && this.#goal ? this.#goal : above < 70000 ? (this.#goal ?? this.labels.nearest(lon, lat, above)) : null
+    // Avec les limites affichées, on précise la commune réellement survolée quand ce n'est pas celle du titre.
+    const { commune } = this.borders
+    const where = [commune && commune !== place?.name ? `Commune : ${commune}` : '', place?.country ?? ''].filter(Boolean).join(', ')
+    if (place && $('#region').textContent !== where) $('#region').textContent = where
     if (place === this.#place) return
     this.#place = place
     $('.where').classList.toggle('on', Boolean(place))
     if (place) {
       $('#place').textContent = place.name
-      $('#region').textContent = place.country ?? ''
+      $('#region').textContent = where
     }
     let active = null
     for (const b of document.querySelectorAll('#stops button')) {

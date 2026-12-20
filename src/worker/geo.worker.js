@@ -1,7 +1,8 @@
+import { bordersAround, communeAt } from './borders.js'
 import { buildChunk } from './chunk.js'
 import { DEM_MAX, heightSampler, terrainTile } from './heights.js'
 import { placesAround } from './places.js'
-import { waterTile, waveMask } from './water.js'
+import { primeWaves, waterTile, waveMask } from './water.js'
 
 const jobs = {
   terrain: terrainTile,
@@ -9,6 +10,9 @@ const jobs = {
   places: placesAround,
   water: waterTile,
   waves: waveMask,
+  prime: primeWaves,
+  borders: bordersAround,
+  commune: communeAt,
   async heights({ points, z = DEM_MAX }) {
     return Promise.all(points.map(async ([lon, lat]) => Math.max(0, (await heightSampler(lon, lat, lon, lat, z))(lon, lat))))
   },

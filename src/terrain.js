@@ -1,5 +1,5 @@
 import { Credit, Ellipsoid, Event, GeographicTilingScheme, HeightmapTerrainData, TerrainProvider } from 'cesium'
-import { groundPool, waterPool } from './workers.js'
+import { groundPool, wavePool } from './workers.js'
 
 const DEG = 180 / Math.PI
 
@@ -19,9 +19,10 @@ export class OpenTerrain {
     this.#pending++
     const r = this.tilingScheme.tileXYToRectangle(x, y, level)
     const area = { level, west: r.west * DEG, south: r.south * DEG, east: r.east * DEG, north: r.north * DEG }
-    // Près du sol, les vrais contours des fleuves et des lacs, s'ils arrivent à temps ; sinon, la mer seule.
-    const exact = level > 14 && level < 17 && Math.abs(area.north) < 84
-      ? Promise.race([waterPool.run('waves', area).catch(() => undefined), new Promise((ok) => setTimeout(ok, 450))])
+    // Près du sol, les vagues suivent les vrais contours de l'eau. Toutes les dalles doivent les recevoir, sinon
+    // les raccords se voient : on attend donc, la dalle moins fine restant affichée pendant ce temps.
+    const exact = level > 12 && level < 19 && Math.abs(area.north) < 84
+      ? Promise.race([wavePool.run('waves', area).catch(() => undefined), new Promise((ok) => setTimeout(ok, 1500))])
       : undefined
     return Promise.all([groundPool.run('terrain', area), exact])
       .then(([{ heights, size, water }, precise]) => new HeightmapTerrainData({

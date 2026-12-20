@@ -4,7 +4,7 @@ import { inFrance } from '../src/data/sources.js'
 import { distance, enuProjector, formatAltitude, latToY, lonToX, xToLon, yToLat } from '../src/geo.js'
 import { LANDMARKS, addLandmark } from '../src/worker/landmarks.js'
 import { MeshBuilder, addBuilding, inset, isConvex, mainAxis, ringArea, simplify, toGlb } from '../src/worker/mesh.js'
-import { addTree, species } from '../src/worker/trees.js'
+import { addTree, leafColour, species } from '../src/worker/trees.js'
 
 const uvAt = (x, y) => [x / 100, y / 100]
 const build = (rings, extra = {}) => {
@@ -101,4 +101,15 @@ test('les espèces suivent le climat', () => {
   assert.ok(share(46, 100, false, 'conifer') < 0.2)
   assert.ok(share(25, 5, true, 'palm') >= 0.5)
   assert.equal(share(46, 100, false, 'palm'), 0)
+})
+
+test('le feuillage reste vert, même dans une ombre bleutée de la photo', () => {
+  for (const kind of ['broad', 'conifer', 'poplar', 'palm', 'bush']) {
+    for (const pixel of [[0.1, 0.25, 0.3], [0.3, 0.33, 0.2], [0.12, 0.16, 0.15]]) {
+      for (let i = 0; i < 20; i++) {
+        const [r, g, b] = leafColour(pixel, kind, i / 20)
+        assert.ok(g >= r * 0.95 && g > b * 1.3, `${kind} ${[r, g, b]}`)
+      }
+    }
+  }
 })

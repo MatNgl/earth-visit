@@ -9,6 +9,7 @@ Visitez la Terre sans coupure : la planète tourne, on descend vers une ville, e
 - **Voyager** : choisissez une ville, une rue ou un sommet. La Terre tourne et grossit vers la destination en 4 à 5 secondes, et son nom reste affiché pendant l'approche.
 - **Se promener** : molette ou pincement pour zoomer, glisser pour déplacer, clic droit maintenu pour tourner et incliner, double-clic pour s'approcher.
 - **Voler** : le bouton « Voler » donne les commandes à la souris, au doigt ou aux flèches. L'oiseau évite le relief et longe les façades.
+- **Voir les limites des villes** : un trait léger sépare les communes quand on prend de la hauteur (réglage activable ou non). En France, la commune survolée est nommée.
 - **Changer l'heure** : les fenêtres et les rues s'allument à la tombée de la nuit.
 - **Partager une vue** : l'adresse de la page contient la position exacte.
 
@@ -37,6 +38,7 @@ Aucune clé n'est nécessaire.
 | Bâtiments | IGN BD TOPO en France (hauteurs mesurées), OpenStreetMap via OpenFreeMap ailleurs | toits en pente, combles, façades variées (`worker/mesh.js`) |
 | Arbres | détectés sur la photo, hors eau, routes et terrains de sport | cinq silhouettes selon le climat (`worker/trees.js`) |
 | Monuments | 24 modèles écrits à la main, aux dimensions réelles | `worker/landmarks.js` |
+| Limites des communes | OpenStreetMap, noms IGN en France | traits 3D posés sur le relief (`borders.js`) |
 | Nuages, lumières nocturnes | Tom Patterson, NASA Black Marble | |
 | Recherche | Photon, Open-Meteo en secours | |
 

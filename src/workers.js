@@ -1,4 +1,4 @@
-// Trois files d'attente séparées : le relief, dont tout dépend, ne doit jamais attendre l'eau ni les immeubles.
+// Des files d'attente séparées : le relief, dont tout dépend, ne doit jamais attendre l'eau ni les immeubles.
 
 class Pool {
   #workers
@@ -32,4 +32,5 @@ class Pool {
 const cores = navigator.hardwareConcurrency || 4
 export const groundPool = new Pool(cores > 4 ? 2 : 1)
 export const waterPool = new Pool(cores > 6 ? 2 : 1)
+export const wavePool = new Pool(1)
 export const cityPool = new Pool(cores > 6 ? 3 : 2)

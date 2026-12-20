@@ -118,14 +118,16 @@ export async function buildChunk({ x, y, detail, french, trees }) {
     mask.stroke()
     ready.push({ ...b, local, area })
   }
+  let plantable = false
   if (trees > 0) {
-    await Promise.allSettled([
+    const [, open] = await Promise.allSettled([
       traceWater(mask, { z: Z, x, y, size: MASK }, () => {
         mask.fill()
         mask.stroke()
       }),
       clearOpenGround(mask, x, y, MASK, side, french),
     ])
+    plantable = open.status === 'fulfilled' && open.value
   }
   const cell = (side / CELLS) ** 2
 
@@ -138,6 +140,7 @@ export async function buildChunk({ x, y, detail, french, trees }) {
   const brickLand = inBox(lon0, lat0, -11, 49.8, 13, 60) || inBox(lon0, lat0, -90, 37, -66, 47)
   const southern = !arid && lat0 > 30 && lat0 < 44.6
   const paris = inBox(lon0, lat0, 2.2, 48.79, 2.45, 48.92)
+  const europe = inBox(lon0, lat0, -10, 36, 30, 60)
   const rich = detail === 3
   const solids = []
 
@@ -149,11 +152,15 @@ export async function buildChunk({ x, y, detail, french, trees }) {
     const tiled = r > g * 1.1 && r > bl * 1.22
     const hall = b.area > 1300 && height < 15 && density < 0.6 && !paris
     const pick = hash(seed * 31, 6)
+    // Centre ancien d'Europe, ou abords d'un monument : pas de façade moderne.
+    const heritage = marks.some(({ k, u, v }) => k.old && Math.hypot(b.cx - u, b.cy - v) * side < k.old)
+    const old = !hall && height < 34 && (heritage || (paris && pick < 0.88) || (europe && density > 0.4 && b.area < 1200 && height < 24 && pick < 0.9))
     const palette = hall ? HALL
+      : heritage ? STONE
       : height > 42 ? GLASS
       : arid ? DESERT
       : brickLand && pick < 0.55 ? BRICKS
-      : paris ? STONE
+      : paris || (old && !southern) ? STONE
       : southern && pick < 0.7 ? SOUTH
       : height > 22 || b.area > 1500 ? (pick < 0.3 ? STONE : URBAN)
       : tiled || pick > 0.4 ? STONE : URBAN
@@ -164,7 +171,7 @@ export async function buildChunk({ x, y, detail, french, trees }) {
     const shade = 0.93 + 0.14 * hash(seed * 7, 11)
     addBuilding(m, {
       rings: b.local.map((ring) => ring.map((p) => [p[0], p[1]])),
-      uvAt, ground, base: b.base, top: height, seed, hall, rich,
+      uvAt, ground, base: b.base, top: height, seed, hall, old, rich,
       tint: (parseColour(b.colour) ?? palette[Math.floor(seed * 997) % palette.length]).map((c) => c * shade),
       roof: mansard ? 'mansard' : pitched ? 'pitched' : 'flat',
     })
@@ -186,7 +193,7 @@ export async function buildChunk({ x, y, detail, french, trees }) {
     addLandmark(m, k, px_, py_, ground, (lx, ly) => groundAt(...toUv(lx, ly)))
   }
 
-  if (trees > 0) {
+  if (plantable) {
     const closed = mask.getImageData(0, 0, MASK, MASK).data
     const step = 5.2 / side
     const spots = []

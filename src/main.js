@@ -2,6 +2,7 @@ import '@fontsource-variable/archivo/standard.css'
 import './style.css'
 import { Cartesian3, Math as CMath } from 'cesium'
 import { Bird } from './bird.js'
+import { Borders } from './borders.js'
 import { City3D } from './city3d.js'
 import { plainGlass } from './glass.js'
 import { createGlobe } from './globe.js'
@@ -50,8 +51,9 @@ function boot() {
   surface.city = city
   const photoreal = new Photoreal(globe, surface, city)
   const wind = new Wind()
+  const borders = new Borders(scene, rig, surface)
   const labels = new Labels(document.querySelector('#pins'), globe, rig, surface, (p) => ui.visit(p))
-  const ui = new UI({ rig, bird, labels, city, wind, globe, photoreal })
+  const ui = new UI({ rig, bird, labels, city, wind, globe, photoreal, borders })
 
   const follow = async () => {
     const link = readLink()
@@ -98,6 +100,7 @@ function boot() {
     globe.travelling(rig.flying)
     photoreal.update(c.height)
     city.update(dt)
+    borders.update(dt, bird.active ? bird.above : ui.clearance)
     wind.update(c.height, bird.active ? bird.speed : 12)
 
     // Sur une machine lente, on réduit la finesse plutôt que la fluidité.
@@ -132,7 +135,7 @@ function boot() {
     console.error(error)
     ui.hint('Le rendu 3D s’est arrêté. Rechargez la page pour reprendre.', 60000)
   })
-  if (import.meta.env.DEV) window.earth = { globe, rig, bird, city, labels, surface, photoreal, ui }
+  if (import.meta.env.DEV) window.earth = { globe, rig, bird, city, labels, surface, photoreal, borders, ui }
 }
 
 try {

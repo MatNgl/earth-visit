@@ -70,33 +70,97 @@ function arcDeTriomphe(k) {
 }
 
 function notreDame(k) {
-  k.paint(0.82, 0.77, 0.67)
+  const stone = () => k.paint(0.82, 0.77, 0.67)
+  const pale = () => k.paint(0.87, 0.83, 0.74)
+  const glass = () => k.paint(0.17, 0.19, 0.24)
+  const pinnacle = (x, y, z, h, r = 0.9) => k.lathe(x, y, [[z, r], [z + h * 0.35, r], [z + h * 0.36, r * 1.3], [z + h, 0.05]], 4, { turn: PI / 4 })
+  // Rose : vitrail sombre, remplages rayonnants et double cercle de pierre. `out` : +1 ou -1.
+  const rose = (along, u, d, z, r, out) => {
+    const at = (a, q, e) => (along === 'x' ? [u + cos(a) * q, d + out * e, z + sin(a) * q] : [d + out * e, u + cos(a) * q, z + sin(a) * q])
+    const n = along === 'x' ? [0, out, 0] : [out, 0, 0]
+    for (let i = 0; i < 24; i++) {
+      const [p, q] = [(i / 24) * 2 * PI, ((i + 1) / 24) * 2 * PI]
+      glass().quad(at(0, 0, 0.15), at(p, r, 0.15), at(q, r, 0.15), at(0, 0, 0.15), n)
+      pale().beam(at(p, r, 0.3), at(q, r, 0.3), 0.9).beam(at(p, r * 0.52, 0.3), at(q, r * 0.52, 0.3), 0.45)
+      if (i % 2 === 0) k.beam(at(p, r * 0.12, 0.3), at(p, r, 0.3), 0.32)
+    }
+  }
   for (const s of [-1, 1]) {
     const [a, b] = span(s * 7, s * 20.5)
-    k.box(a, b, -64, -50.5, 0, 44)
-    const bays = (c) => [[c - 2.6, 3, 46, 63], [c + 2.6, 3, 46, 63]]
-    for (const d of [-64, -52.1]) k.arcade('x', a, b, 44, 67, d, d + 1.6, bays((a + b) / 2), true)
-    for (const d of [a, b - 1.6]) k.arcade('y', -64, -50.5, 44, 67, d, d + 1.6, bays(-57.2), true)
-    k.box(a - 0.6, b + 0.6, -64.6, -49.9, 67, 69)
-    // Arcs-boutants.
-    for (let i = 0; i < 9; i++) {
-      const y = -44 + i * 11
-      if (y > 0 && y < 16) continue
-      k.box(...span(s * 20, s * 23), y - 0.9, y + 0.9, 0, 21).beam([s * 21.5, y, 20], [s * 7, y, 29], 1.2)
+    const mid = (a + b) / 2
+    stone().box(a, b, -64, -50.5, 0, 44)
+    const bays = (c, w) => [[c - w, 3.6, 46, 64], [c + w, 3.6, 46, 64]]
+    for (const d of [-64, -51.7]) k.arcade('x', a, b, 44, 67, d, d + 1.2, bays(mid, 3.1), true)
+    for (const d of [a, b - 1.2]) k.arcade('y', -64, -50.5, 44, 67, d, d + 1.2, bays(-57.2, 3.1), true)
+    // Abat-son dans les baies, contreforts d'angle, balustrade.
+    k.paint(0.3, 0.27, 0.25).box(a + 2, b - 2, -62, -52.5, 44, 63)
+    pale()
+    for (const x of [a, b]) for (const y of [-64, -50.5]) k.box(x - 0.9, x + 0.9, y - 0.9, y + 0.9, 0, 68)
+    for (const z of [19.5, 30.5, 43.5, 66.5]) k.box(a - 0.7, b + 0.7, -64.7, -49.8, z, z + 1)
+    for (let i = 0; i <= 8; i++) {
+      const x = a + ((b - a) * i) / 8
+      k.box(x - 0.2, x + 0.2, -64.6, -64.2, 67.5, 69).box(x - 0.2, x + 0.2, -50.3, -49.9, 67.5, 69)
     }
-    k.box(...span(s * 6.6, s * 20.5), -50.5, 44, 0, 13)
+    k.box(a - 0.6, b + 0.6, -64.7, -64.2, 68.7, 69.1).box(a - 0.6, b + 0.6, -50.3, -49.8, 68.7, 69.1)
+    // Bas-côtés, hautes fenêtres, arcs-boutants et pinacles.
+    stone().box(...span(s * 6.6, s * 20.5), -50.5, 44, 0, 13).box(...span(s * 6.6, s * 14), -50.5, 44, 13, 20)
+    for (let i = 0; i < 18; i++) {
+      const y = -47.5 + i * 5.4
+      if (y > -2 && y < 18) continue
+      if (y > 43) break
+      stone().box(...span(s * 20, s * 23.6), y - 0.8, y + 0.8, 0, 22)
+      pale().beam([s * 21.8, y, 21], [s * 6.8, y, 30.5], 0.95).beam([s * 21.8, y, 16.5], [s * 13.8, y, 20.5], 0.7)
+      pinnacle(s * 21.8, y, 22, 6.5)
+      const w = y + 2.7
+      glass().arcade('y', w - 1.5, w + 1.5, 21.5, 31.5, ...span(s * 6.6, s * 6.75), [])
+      pale().beam([s * 6.8, w, 21.5], [s * 6.8, w, 31], 0.28)
+      glass().arcade('y', w - 1.4, w + 1.4, 3, 11, ...span(s * 20.5, s * 20.65), [])
+      pale().beam([s * 20.7, w, 3], [s * 20.7, w, 11], 0.28)
+    }
+    // Croisillon du transept : pignon, grande rose et portail.
+    stone().box(...span(s * 6, s * 24), 1, 15, 0, 33)
+    k.quad([s * 24, 1, 33], [s * 24, 15, 33], [s * 24, 8, 43.5], [s * 24, 8, 43.5], [s, 0, 0])
+    rose('y', 8, s * 24, 23.5, 5.6, s)
+    k.paint(0.3, 0.25, 0.22).arcade('y', 5, 11, 0, 10, ...span(s * 24, s * 24.3), [[8, 3.6, 0, 8]], true)
+    for (const y of [1, 15]) pinnacle(s * 24, y, 33, 9, 1.2)
   }
-  k.box(-7, 7, -62, -52, 0, 45).box(-6.6, 6.6, -50.5, 44, 0, 33).box(-24, 24, 1, 15, 0, 33)
-  k.lathe(0, 44, [[0, 20], [13, 20], [13.1, 6.6], [33, 6.6]], 12, { to: PI })
-  k.paint(0.36, 0.33, 0.32)
-  for (const x of [-13.7, 0, 13.7]) k.arcade('x', x - 4, x + 4, 0, 10, -64.6, -64.1, [[x, 4.6, 0, 8.5]], true)
-  for (let i = 0; i < 16; i++) {
-    const a = (i / 16) * 2 * PI
-    k.beam([0, -62.6, 29], [cos(a) * 5.6, -62.6, 29 + sin(a) * 5.6], 0.9)
+  stone().box(-7, 7, -62, -52, 0, 45).box(-6.6, 6.6, -50.5, 44, 0, 33)
+  k.lathe(0, 44, [[0, 20], [13, 20], [13.1, 13], [20, 13], [20.1, 6.6], [33, 6.6]], 14, { to: PI })
+  for (let i = 1; i < 9; i++) {
+    const a = (i / 9) * PI
+    const at = (r, z) => [cos(a) * r, 44 + sin(a) * r, z]
+    pale().beam(at(21.5, 0), at(21.5, 22), 1.3).beam(at(21.5, 21), at(6.8, 30.5), 0.95)
+    pinnacle(cos(a) * 21.5, 44 + sin(a) * 21.5, 22, 6)
   }
-  k.paint(0.42, 0.46, 0.5).gable(-7.2, 7.2, -50.5, 46, 33, 43.5).gableX(-24.4, 24.4, 1, 15, 33, 43)
-  k.lathe(0, 44, [[33, 7.2], [43.5, 0.1]], 12, { to: PI })
-  k.lathe(0, 8, [[41, 3.4], [56, 2.8], [58, 3.2], [70, 1.7], [96, 0.1]], 8)
+  // Façade occidentale : trois portails, galerie des rois, rose, galerie à claire-voie.
+  for (const x of [-13.7, 0, 13.7]) {
+    pale().arcade('x', x - 5.4, x + 5.4, 0, 14, -65.4, -64, [[x, 7.2, 0, 11.5]], true)
+    k.paint(0.4, 0.29, 0.2).arcade('x', x - 3.5, x + 3.5, 0, 8, -64.3, -64.05, [])
+  }
+  pale()
+  for (let i = -13; i <= 13; i++) k.box(i * 1.5 - 0.32, i * 1.5 + 0.32, -65, -64, 15.5, 19)
+  k.box(-21, 21, -65.2, -64, 14.5, 15.5).box(-21, 21, -65.2, -64, 19, 20.2)
+  rose('x', 0, -64.1, 30, 6.4, -1)
+  for (const s of [-1, 1]) {
+    glass().arcade('x', ...span(s * 10, s * 17.5), 23, 34, -64.25, -64.1, [])
+    pale().arcade('x', ...span(s * 9.3, s * 18.2), 22, 37, -64.7, -64.2, [[s * 11.9, 3.2, 23, 34], [s * 15.6, 3.2, 23, 34]], true)
+  }
+  for (let i = -14; i <= 14; i++) k.box(i * 1.45 - 0.16, i * 1.45 + 0.16, -64.8, -64.4, 37.5, 43)
+  k.box(-21, 21, -65, -64, 37, 37.8)
+  // Couverture de plomb, crête et flèche de Viollet-le-Duc.
+  k.paint(0.42, 0.46, 0.5).gable(-7.2, 7.2, -50.5, 46, 33, 43.5).gableX(-24.2, 24.2, 1, 15, 33, 43.5)
+  k.lathe(0, 44, [[33, 7.2], [43.5, 0.1]], 14, { to: PI })
+  k.box(-0.15, 0.15, -50.5, 44, 43.4, 44.4)
+  k.lathe(0, 8, [[41, 3.6], [52, 3], [53, 3.8], [54, 3], [60, 2.7], [61, 3.3], [62, 2.4], [70, 1.7], [93, 0.25], [96, 0.1]], 8)
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * 2 * PI
+    pinnacle(cos(a) * 3.4, 8 + sin(a) * 3.4, 53, 8, 0.4)
+    for (let j = 0; j < 7; j++) {
+      const r = 1.75 * (1 - j / 8.2)
+      k.beam([cos(a) * r, 8 + sin(a) * r, 69 + j * 3.2], [cos(a) * (r + 0.7), 8 + sin(a) * (r + 0.7), 69.8 + j * 3.2], 0.3)
+    }
+  }
+  k.beam([-1, 8, 94], [1, 8, 94], 0.25)
 }
 
 function invalides(k) {
@@ -467,33 +531,34 @@ function bubbles(k, sample) {
   k.paint(0.78, 0.78, 0.76).box(-9, 9, -16, 2, -4, 11).box(-9, 9, 598, 614, top - 14, top + 3)
 }
 
-// nom, latitude, longitude, orientation, rayon où les boîtes d'origine sont retirées, hauteur, modèle
+// nom, latitude, longitude, orientation, rayon où les boîtes d'origine sont retirées, hauteur, modèle,
+// rayon où le voisinage garde des façades anciennes
 export const LANDMARKS = [
   ['Tour Eiffel', 48.85826, 2.2945, 45, 75, 330, eiffel],
-  ['Arc de Triomphe', 48.87378, 2.29504, 116, 30, 50, arcDeTriomphe],
-  ['Notre-Dame', 48.85296, 2.34985, 116, 60, 96, notreDame],
-  ['Dôme des Invalides', 48.85504, 2.31252, 180, 32, 107, invalides],
-  ['Sacré-Cœur', 48.88671, 2.34307, 190, 45, 84, sacreCoeur],
+  ['Arc de Triomphe', 48.87378, 2.29504, 116, 30, 50, arcDeTriomphe, 220],
+  ['Notre-Dame', 48.85296, 2.34985, 116, 72, 96, notreDame, 260],
+  ['Dôme des Invalides', 48.85504, 2.31252, 180, 32, 107, invalides, 300],
+  ['Sacré-Cœur', 48.88671, 2.34307, 190, 45, 84, sacreCoeur, 260],
   ['Statue de la Liberté', 40.68925, -74.04455, 155, 60, 93, liberty],
   ['Khéops', 29.97923, 31.1342, 0, 170, 139, pyramid(230, 139, 0)],
   ['Khéphren', 29.97603, 31.13078, 0, 160, 136, pyramid(215, 136, 0.2)],
   ['Mykérinos', 29.97247, 31.12825, 0, 80, 61, pyramid(103, 61, 0)],
-  ['Colisée', 41.89021, 12.49223, 22, 105, 48, colosseum],
-  ['Saint-Pierre de Rome', 41.90217, 12.45335, 90, 100, 136, saintPeter],
+  ['Colisée', 41.89021, 12.49223, 22, 105, 48, colosseum, 220],
+  ['Saint-Pierre de Rome', 41.90217, 12.45335, 90, 100, 136, saintPeter, 420],
   ['Taj Mahal', 27.17501, 78.04212, 180, 78, 73, tajMahal],
   ['Opéra de Sydney', -33.85718, 151.21512, 12, 100, 67, operaHouse],
   ['Christ rédempteur', -22.95192, -43.21049, 90, 20, 38, redeemer],
-  ['Big Ben', 51.50073, -0.12463, 0, 12, 96, bigBen],
+  ['Big Ben', 51.50073, -0.12463, 0, 12, 96, bigBen, 330],
   ['Tour de Tokyo', 35.65858, 139.74543, 0, 60, 333, tokyoTower],
   ['Burj Khalifa', 25.1972, 55.27438, 0, 85, 828, burjKhalifa],
-  ['Tour Saint-Nicolas', 46.15568, -1.15329, 0, 20, 42, saintNicolas],
+  ['Tour Saint-Nicolas', 46.15568, -1.15329, 0, 20, 42, saintNicolas, 260],
   ['Tour de la Chaîne', 46.15593, -1.15447, 0, 14, 25, chaine],
-  ['Tour de la Lanterne', 46.15577, -1.1573, 0, 14, 55, lanterne],
+  ['Tour de la Lanterne', 46.15577, -1.1573, 0, 14, 55, lanterne, 260],
   ['Golden Gate Bridge', 37.81986, -122.47846, 354, 0, 0, goldenGate],
   ['Tour Perret', 45.18494, 5.73505, 0, 14, 95, perret],
   ['Bulles de Grenoble', 45.19318, 5.72614, 349, 0, 0, bubbles],
-  ['Duomo de Florence', 43.77315, 11.25695, 110, 70, 114, duomo],
-].map(([name, lat, lon, bearing, clear, height, build]) => ({ name, lat, lon, bearing, clear, height, build }))
+  ['Duomo de Florence', 43.77315, 11.25695, 110, 70, 114, duomo, 420],
+].map(([name, lat, lon, bearing, clear, height, build, old = 0]) => ({ name, lat, lon, bearing, clear, height, build, old }))
 
 /** `heightAt(x, y)` donne l'altitude locale du sol, dans le même repère que `ground`. */
 export function addLandmark(m, mark, cx, cy, ground, heightAt) {

@@ -28,8 +28,8 @@ export function zoomPath(u1, w0, w1) {
   }
 }
 
-/** Entre 4 et 5 secondes, selon l'ampleur du voyage. */
-export const flightTime = (length) => clamp(3.9 + length * 0.11, 4, 5)
+/** Entre 4 et 4,7 secondes, selon l'ampleur du voyage. */
+export const flightTime = (length) => clamp(3.9 + length * 0.11, 4, 4.7)
 
 /** Départ franc, arrivée très douce : on a le temps de voir la destination approcher. */
 export const ease = (t) => {

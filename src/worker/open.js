@@ -34,5 +34,7 @@ export async function clearOpenGround(ctx, x, y, size, metresPerTile, french) {
       if (layer) lay(layer, size / layer.extent, 0, 0, (f) => f.type === 3 && 7)
     }))
   }
-  await Promise.allSettled(jobs)
+  // Sans cette carte, mieux vaut un quartier sans arbres que des arbres sur un terrain de foot.
+  const [main] = await Promise.allSettled(jobs)
+  return main.status === 'fulfilled'
 }

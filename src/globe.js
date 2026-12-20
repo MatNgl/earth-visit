@@ -7,7 +7,7 @@ import {
 import { NIGHT_URL, esriUrl, ignUrl, inFrance } from './data/sources.js'
 import { clamp, latToY, lerp, lonToX, smoothstep } from './geo.js'
 import { OpenTerrain } from './terrain.js'
-import { groundPool, waterPool } from './workers.js'
+import { groundPool, waterPool, wavePool } from './workers.js'
 
 const template = (fn) => fn('{z}', '{x}', '{y}')
 const DEG = 180 / Math.PI
@@ -170,6 +170,8 @@ export function createGlobe(container, credits) {
   globe.preloadSiblings = true
   globe.depthTestAgainstTerrain = true
   globe.showWaterEffect = true
+  // Vagues de Cesium creusées 1,4 fois : celles d'origine se voient à peine de près.
+  globe.oceanNormalMapUrl = 'textures/waves.jpg'
   // Un air plus pur que le réglage d'origine, qui jaunit l'horizon des vues rasantes.
   for (const air of [globe, scene.skyAtmosphere]) {
     air.atmosphereRayleighCoefficient = new Cartesian3(3.4e-6, 8.1e-6, 17.6e-6)
@@ -208,6 +210,7 @@ export function createGlobe(container, credits) {
         const r = z > 13 ? 1 : 0
         for (let i = -r; i <= r; i++) for (let j = -r; j <= r; j++) fetch((z > 12 ? url : esriUrl)(z, x + i, y + j)).catch(() => {})
       }
+      wavePool.run('prime', { lon, lat }).catch(() => {})
       for (let z = 3; z <= 12; z++) groundPool.run('heights', { points: [[lon, lat]], z }).catch(() => {})
     },
     /** En voyage, on saute les détails intermédiaires : seule la destination mérite d'être fine. */
@@ -223,6 +226,8 @@ export function createGlobe(container, credits) {
       hour += ((chosen ?? auto) - hour) * (1 - Math.exp(-dt * 3))
       JulianDate.addSeconds(june, (hour - lon / 15) * 3600, widget.clock.currentTime)
       updateClouds(dt, height)
+      // L'IGN ne couvre que les niveaux fins : on le fond avec l'imagerie mondiale avant que le damier n'apparaisse.
+      france.alpha = 1 - smoothstep(9000, 20000, height)
       night.show = height > 30000
       night.alpha = clamp((height - 30000) / 250000, 0, 1)
       // Près du sol, Cesium voile les tuiles proches mais pas celles prises dans la brume : on voit la couture.
@@ -231,7 +236,7 @@ export function createGlobe(container, credits) {
       if (globe.showGroundAtmosphere !== veil) globe.showGroundAtmosphere = veil
       globe.atmosphereLightIntensity = veil ? lerp(1, 14, smoothstep(14000, 400000, height)) : 14
       // Sans voile, l'image est 1,47 fois plus sombre : la luminosité des photos compense exactement au seuil.
-      const gain = veil ? lerp(0.8, 1, smoothstep(14000, 90000, height)) : 1.17
+      const gain = veil ? lerp(0.76, 1, smoothstep(14000, 90000, height)) : 1.11
       for (const layer of [world, france, water]) layer.brightness = gain
     },
   }

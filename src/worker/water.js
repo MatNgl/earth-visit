@@ -1,6 +1,6 @@
 // Les photos aériennes montrent la mer par carrés de couleurs différentes. On redonne à l'eau une teinte
 // continue en dessinant les vrais contours des mers, lacs et rivières par-dessus l'image.
-import { latToY } from '../geo.js'
+import { latToY, lonToX, yToLat } from '../geo.js'
 import { planetTile } from './buildings.js'
 
 const SIZE = 256
@@ -43,6 +43,42 @@ export async function traceWater(ctx, { z, x, y, size, flip = false }, paint) {
   return drawn
 }
 
+const DECK = { motorway: 26, trunk: 24, primary: 22, secondary: 19, tertiary: 16, minor: 12, service: 9, path: 6, rail: 10, transit: 10 }
+
+/** Efface l'eau sous les ponts : on doit voir la chaussée, pas une rivière peinte dessus. */
+async function cutBridges(ctx, { z, x, y, size, flip = false }) {
+  const over = Math.max(0, z - 14)
+  const layer = (await planetTile(z - over, x >> over, y >> over))?.layers.transportation
+  if (!layer) return
+  const k = 2 ** over
+  const scale = (size / layer.extent) * k
+  const ox = (x % k) * size
+  const oy = (y % k) * size
+  const metres = (40075016 * Math.cos((yToLat(y + 0.5, z) * Math.PI) / 180)) / 2 ** z / size
+  ctx.save()
+  ctx.globalCompositeOperation = 'destination-out'
+  ctx.globalAlpha = 1
+  ctx.lineCap = 'butt'
+  for (let i = 0; i < layer.length; i++) {
+    const f = layer.feature(i)
+    const { class: kind, brunnel } = f.properties
+    if (f.type === 3 ? kind !== 'bridge' : brunnel !== 'bridge') continue
+    ctx.beginPath()
+    for (const ring of f.loadGeometry()) {
+      ring.forEach((p, n) => {
+        const py = p.y * scale - oy
+        ctx[n ? 'lineTo' : 'moveTo'](p.x * scale - ox, flip ? size - py : py)
+      })
+    }
+    if (f.type === 3) ctx.fill()
+    else {
+      ctx.lineWidth = Math.max(1, (DECK[kind] ?? 8) / metres)
+      ctx.stroke()
+    }
+  }
+  ctx.restore()
+}
+
 /**
  * Masque des vagues d'une tuile de relief (découpage géographique) à partir des vrais contours de l'eau.
  * Renvoie undefined quand la donnée manque.
@@ -59,6 +95,7 @@ export async function waveMask({ level, west, south, east, north }) {
     const one = new OffscreenCanvas(size, size).getContext('2d')
     const ok = await traceWater(one, { z, x, y, size }, () => one.fill()).catch(() => null)
     if (ok === null) return undefined
+    if (ok) await cutBridges(one, { z, x, y, size })
     ctx.drawImage(one.canvas, 0, (y - yTop) * scale, size, scale)
   }
   const px = ctx.getImageData(0, 0, size, size).data
@@ -66,6 +103,13 @@ export async function waveMask({ level, west, south, east, north }) {
   let sum = 0
   for (let i = 0; i < mask.length; i++) sum += mask[i] = px[i * 4 + 3]
   return sum === 0 ? new Uint8Array(1) : sum === mask.length * 255 ? new Uint8Array([1]) : mask
+}
+
+/** Charge d'avance les contours de l'eau autour d'une destination, pour que ses vagues soient prêtes à l'arrivée. */
+export async function primeWaves({ lon, lat }) {
+  const [x, y] = [Math.floor(lonToX(lon, 14)), Math.floor(latToY(lat, 14))]
+  await Promise.allSettled([0, 1, -1].flatMap((i) => [0, 1, -1].map((j) => planetTile(14, x + i, y + j))))
+  return null
 }
 
 const FIELD = 128
@@ -132,5 +176,6 @@ export async function waterTile({ z, x, y }) {
     ctx.globalAlpha = 0.82
     ctx.drawImage(deep.canvas, 0, 0)
   }
+  if (drawn) await cutBridges(ctx, { z, x, y, size: SIZE, flip: true }).catch(() => {})
   return drawn ? { bitmap: ctx.canvas.transferToImageBitmap() } : null
 }

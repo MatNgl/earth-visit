@@ -165,9 +165,10 @@ const BRICK = [0.55, 0.36, 0.28]
 /**
  * Ajoute un bâtiment. `rings` est en mètres locaux, `uvAt(x, y)` donne la coordonnée dans la photo aérienne,
  * `ground` l'altitude locale du sol le plus bas, `top` la hauteur du faîte au-dessus du sol.
+ * `old` donne une façade de centre ancien.
  * `roof` vaut 'pitched', 'mansard' ou 'flat' ; `hall` signale un hangar ; `rich` ajoute les détails de toiture.
  */
-export function addBuilding(m, { rings, uvAt, ground, base, top, tint, roof = 'flat', seed, hall = false, rich = false }) {
+export function addBuilding(m, { rings, uvAt, ground, base, top, tint, roof = 'flat', seed, hall = false, old = false, rich = false }) {
   const outer = ringArea(rings[0]) < 0 ? [...rings[0]].reverse() : rings[0]
   const holes = rings.slice(1).map((r) => (ringArea(r) > 0 ? [...r].reverse() : r))
   const plain = simplify(outer)
@@ -188,7 +189,7 @@ export function addBuilding(m, { rings, uvAt, ground, base, top, tint, roof = 'f
       if (len < 0.05) continue
       const n = [(b[1] - a[1]) / len, -(b[0] - a[0]) / len, 0]
       const cols = Math.max(1, Math.round(len / bay))
-      const kind = hall ? 5 : 1
+      const kind = hall ? 5 : old ? 7 : 1
       const up = ground + high - low
       const t = crown ? up : 99
       // Pour un mur, uv = (distance au sommet, distance à l'angle) : sert aux corniches et aux chaînages.
@@ -300,6 +301,15 @@ export function addBuilding(m, { rings, uvAt, ground, base, top, tint, roof = 'f
     lid(outer, holes, top)
   }
   if (!rich || area < 160) return
+  if (old) {
+    for (let i = 0; i < Math.min(4, plain.length); i++) {
+      if (hash(seed, i + 70) > 0.55) continue
+      const [p, q] = [plain[i], plain[(i + 1) % plain.length]]
+      const t = 0.3 + 0.4 * hash(seed, i)
+      block(m, p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, ground + top - 0.3, 0.8, 1.8, 2, axis.dir, seed > 0.4 ? BRICK : tint, seed)
+    }
+    return
+  }
   const deck = crown ?? outer
   const [gx, gy] = deck.reduce((s, p) => [s[0] + p[0] / deck.length, s[1] + p[1] / deck.length], [0, 0])
   const units = Math.min(7, 1 + Math.floor(area / 260))

@@ -25,9 +25,21 @@ void vertexMain(VertexInput vsInput, inout czm_modelVertexOutput vsOutput) {
   vsOutput.positionMC.z -= max(f.y, 0.0) * (1.0 - u_grow);
 }`
 
-// Types de surface (v_evFacade.z) : 0 toit photo, 1 mur, 2 feuillage, 3 matière unie, 5 hangar, 6 brisis d'ardoise.
+// Types de surface (v_evFacade.z) : 0 toit photo, 1 mur, 2 feuillage, 3 matière unie, 5 hangar, 6 brisis d'ardoise,
+// 7 mur d'un centre ancien.
 const FRAGMENT = `
 float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+
+float cloud(vec3 p) {
+  vec3 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  vec2 k = i.xy + i.z * vec2(37.0, 17.0);
+  vec4 a = vec4(h21(k), h21(k + vec2(1.0, 0.0)), h21(k + vec2(0.0, 1.0)), h21(k + 1.0));
+  k += vec2(37.0, 17.0);
+  vec4 b = vec4(h21(k), h21(k + vec2(1.0, 0.0)), h21(k + vec2(0.0, 1.0)), h21(k + 1.0));
+  vec4 m = mix(a, b, f.z);
+  return mix(mix(m.x, m.y, f.x), mix(m.z, m.w, f.x), f.y);
+}
 
 // Rectangle lissé : 1 à l'intérieur de [lo, hi], 0 dehors.
 float pane2(vec2 f, vec2 lo, vec2 hi, vec2 w) {
@@ -50,12 +62,13 @@ void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
   vec3 c;
 
   if (kind < 0.5) {
-    // Toit : la photo aérienne elle-même, à peine modelée par la pente. 1,42 suit la luminosité du sol alentour.
-    c = min(material.diffuse * 1.42, vec3(1.0)) * mix(vec3(0.06, 0.07, 0.11), vec3(0.80 + 0.30 * sun) * mix(vec3(1.0), warm, 0.35), day);
+    // Toit : la photo aérienne elle-même, à peine modelée par la pente. 1,26 suit la luminosité du sol alentour.
+    c = min(material.diffuse * 1.26, vec3(1.0)) * mix(vec3(0.06, 0.07, 0.11), vec3(0.80 + 0.30 * sun) * mix(vec3(1.0), warm, 0.35), day);
   } else if (kind < 1.5 || kind > 5.5) {
-    bool attic = kind > 5.5;
+    bool attic = kind > 5.5 && kind < 6.5;
+    bool old = kind > 6.5;
     vec2 edge = fsInput.attributes.texCoord_0;
-    float style = attic ? 0.1 : h21(vec2(seed * 53.0, 5.0));
+    float style = attic ? 0.1 : h21(vec2(seed * 53.0, 5.0)) * (old ? 0.5 : 1.0);
     float storey = mix(2.75, 3.6, h21(vec2(seed * 17.0, 9.0)));
     float y = v_evFacade.y;
     vec2 cell = vec2(v_evFacade.x, attic ? y / 3.0 : y / storey);
@@ -64,7 +77,7 @@ void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
     float blur = smoothstep(0.25, 0.75, max(w.x, w.y));
     vec2 id = floor(cell) + floor(seed * 911.0);
     float pick = h21(id);
-    bool glassy = v_evTint.b - v_evTint.r > 0.055;
+    bool glassy = !old && v_evTint.b - v_evTint.r > 0.055;
     vec3 wall = toLinear(v_evTint) * (0.90 + 0.16 * h21(vec2(seed, 3.0)));
     float pane = 0.0;
     float cover = 0.16;
@@ -84,6 +97,12 @@ void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
       pane = pane2(f, vec2(0.33, 0.20), vec2(0.67, 0.80), w);
       float surround = pane2(f, vec2(0.28, 0.14), vec2(0.72, 0.86), w) - pane;
       frame = mix(wall, min(wall * 1.5 + 0.04, vec3(0.9)), surround);
+      // Balcon filant en fer forgé à certains étages, garde-corps aux autres fenêtres.
+      float level = floor(cell.y);
+      float iron = (level == 2.0 || level == 5.0) && old && !attic ? step(0.45, h21(vec2(seed, 14.0))) : 0.0;
+      float rail = mix(pane2(f, vec2(0.31, 0.16), vec2(0.69, 0.40), w), pane2(f, vec2(-0.1, 0.10), vec2(1.1, 0.36), w), iron);
+      rail *= (0.45 + 0.55 * step(0.5, fract(cell.x * 9.0))) * (1.0 - blur) * step(0.3, h21(vec2(seed, 15.0)));
+      frame = mix(frame, vec3(0.03, 0.035, 0.04), rail * 0.75);
       cover = 0.20;
     } else if (style < 0.50) {
       // Volets battants, un sur quatre est fermé.
@@ -155,11 +174,18 @@ void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
     glow *= 1.0 - day;
   } else if (kind < 2.5) {
     vec3 p = fsInput.attributes.positionMC;
-    float clump = h21(floor(p.xy * 1.7) + floor(p.z * 1.7) * 17.0);
-    float near = 1.0 - smoothstep(0.2, 1.2, length(fwidth(p.xy)));
-    vec3 leaf = toLinear(v_evTint) * 1.75;
-    leaf *= mix(1.0, 0.66 + 0.62 * clump, near);
-    c = leaf * mix(0.45, 1.18, smoothstep(0.0, 8.0, v_evFacade.y)) * (light + 0.12 * day);
+    float texel = length(fwidth(p));
+    float near = 1.0 - smoothstep(0.15, 0.9, texel);
+    float mass = cloud(p * 1.1 + seed * 31.0);
+    float leaves = cloud(p * 4.3 + seed * 57.0);
+    // Le contour du feuillage est ajouré : on voit des feuilles, pas un volume lisse.
+    float facing = abs(dot(normalize(fsInput.attributes.normalEC), normalize(fsInput.attributes.positionEC)));
+    if (near > 0.05 && leaves * 0.62 + mass * 0.38 < (1.0 - smoothstep(0.0, 0.62, facing)) * 0.72 * near) discard;
+    vec3 leaf = toLinear(v_evTint) * 1.55;
+    // Creux sombres entre les masses, pointes claires au soleil.
+    leaf *= mix(1.0, mix(0.42, 1.5, mass * 0.55 + leaves * 0.45), near);
+    leaf += vec3(0.05, 0.07, 0.01) * smoothstep(0.62, 0.95, leaves) * sun * near;
+    c = leaf * mix(0.5, 1.15, smoothstep(0.0, 8.0, v_evFacade.y)) * (light + 0.12 * day);
   } else if (kind < 3.5) {
     // Pierre, métal, cheminées : teinte unie, légèrement usée.
     vec3 p = fsInput.attributes.positionMC;
