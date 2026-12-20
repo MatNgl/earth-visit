@@ -4,6 +4,7 @@ import { Cartesian3, Math as CMath } from 'cesium'
 import { Bird } from './bird.js'
 import { Borders } from './borders.js'
 import { City3D } from './city3d.js'
+import { Compare } from './compare.js'
 import { plainGlass } from './glass.js'
 import { createGlobe } from './globe.js'
 import { Labels } from './labels.js'
@@ -53,7 +54,9 @@ function boot() {
   const wind = new Wind()
   const borders = new Borders(scene, rig, surface)
   const labels = new Labels(document.querySelector('#pins'), globe, rig, surface, (p) => ui.visit(p))
-  const ui = new UI({ rig, bird, labels, city, wind, globe, photoreal, borders })
+  const compare = new Compare(scene, rig, surface, document.querySelector('#pins'), bird)
+  surface.pieces = compare
+  const ui = new UI({ rig, bird, labels, city, wind, globe, photoreal, borders, compare })
 
   const follow = async () => {
     const link = readLink()
@@ -100,6 +103,7 @@ function boot() {
     globe.travelling(rig.flying)
     photoreal.update(c.height)
     city.update(dt)
+    compare.update(dt)
     borders.update(dt, bird.active ? bird.above : ui.clearance)
     wind.update(c.height, bird.active ? bird.speed : 12)
 
@@ -129,13 +133,14 @@ function boot() {
   })
   scene.postRender.addEventListener(() => {
     labels.update(dt)
+    compare.draw()
     ui.update(dt)
   })
   scene.renderError.addEventListener((_, error) => {
     console.error(error)
     ui.hint('Le rendu 3D s’est arrêté. Rechargez la page pour reprendre.', 60000)
   })
-  if (import.meta.env.DEV) window.earth = { globe, rig, bird, city, labels, surface, photoreal, borders, ui }
+  if (import.meta.env.DEV) window.earth = { globe, rig, bird, city, labels, surface, photoreal, borders, compare, ui }
 }
 
 try {

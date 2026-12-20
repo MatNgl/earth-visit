@@ -34,3 +34,7 @@ export const groundPool = new Pool(cores > 4 ? 2 : 1)
 export const waterPool = new Pool(cores > 6 ? 2 : 1)
 export const wavePool = new Pool(1)
 export const cityPool = new Pool(cores > 6 ? 3 : 2)
+
+let pieces
+/** Réservée à la comparaison des tailles : créée seulement quand on s'en sert. */
+export const piecePool = () => (pieces ??= new Pool(1))

@@ -112,7 +112,7 @@ export class Labels {
     if (this.#since > 0.4) {
       this.#since = 0
       // Les noms ne passent jamais derrière l'altimètre, le titre ou les boutons.
-      this.#reserved = [...document.querySelectorAll('.brand, .gauge, .where, .tools, .search, body:not(.started) .intro')].map((el) => {
+      this.#reserved = [...document.querySelectorAll('.brand, .gauge, .where, .tools, .search, .measure:not([hidden]), #compare.open, body:not(.started) .intro')].map((el) => {
         const r = el.getBoundingClientRect()
         return [r.left - 6, r.top - 6, r.right + 6, r.bottom + 6]
       })
@@ -156,6 +156,7 @@ export class Labels {
         if (!SceneTransforms.worldToWindowCoordinates(this.scene, p.point, pixel)) continue
         const { x, y } = pixel
         if (x < 30 || x > w - 30 || y < 90 || y > h - 110) continue
+        if (this.surface.pieces?.hides(eye, p.point)) continue
         const half = p.name.length * 4.2 + 16
         const box = [x - half, y - 62, x + half, y + 4]
         if (boxes.some((b) => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1])) continue

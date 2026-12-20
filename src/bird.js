@@ -62,7 +62,7 @@ export class Bird {
     if (this.active) return
     const view = this.rig.look()
     const c = Cartographic.fromCartesian(view.target)
-    if (this.surface.clearance() > 900 || CMath.toDegrees(view.pitch) < -40) {
+    if (this.camera.positionCartographic.height - this.surface.topAt(this.camera.positionCartographic) > 900 || CMath.toDegrees(view.pitch) < -40) {
       const arrived = await this.rig.flyTo({
         lon: CMath.toDegrees(c.longitude),
         lat: CMath.toDegrees(c.latitude),
@@ -80,7 +80,7 @@ export class Bird {
     this.position = Cartographic.clone(this.camera.positionCartographic)
     this.heading = this.camera.heading
     this.pitch = clamp(this.camera.pitch, -0.7, 0.3)
-    this.#floor = this.position.height - this.surface.clearance()
+    this.#floor = this.surface.topAt(this.position)
     this.#fov = this.camera.frustum.fov
     this.#turn = this.#climb = this.#roll = this.#boost = 0
     this.#pace = 1
@@ -120,7 +120,7 @@ export class Bird {
     this.#roll += (this.#turn * 0.62 - this.#roll) * (1 - Math.exp(-dt * 2.2))
     this.#boost += (has('fast') - this.#boost) * (1 - Math.exp(-dt * 1.8))
 
-    const ground = this.surface.heightAt(this.position)
+    const ground = this.surface.topAt(this.position)
     this.#floor += (ground - this.#floor) * (1 - Math.exp(-dt * (ground > this.#floor ? 6 : 1.2)))
     const above = this.position.height - this.#floor
 

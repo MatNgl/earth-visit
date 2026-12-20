@@ -16,7 +16,9 @@
     "@mapbox/vector-tile": "^3.0.0",
     "cesium": "^1.148.1",
     "earcut": "^3.2.5",
-    "pbf": "^5.2.1"
+    "pbf": "^5.2.1",
+    "topojson-client": "^3.1.0",
+    "world-atlas": "^2.0.2"
   },
   "devDependencies": {
     "vite": "^8.4.4"

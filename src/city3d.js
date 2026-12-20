@@ -25,7 +25,7 @@ void vertexMain(VertexInput vsInput, inout czm_modelVertexOutput vsOutput) {
   vsOutput.positionMC.z -= max(f.y, 0.0) * (1.0 - u_grow);
 }`
 
-// Types de surface (v_evFacade.z) : 0 toit photo, 1 mur, 2 feuillage, 3 matière unie, 5 hangar, 6 brisis d'ardoise,
+// Types de surface (v_evFacade.z) : 0 toit photo, 1 mur, 2 feuillage, 3 matière unie, 4 tranche de terrain, 5 hangar, 6 brisis d'ardoise,
 // 7 mur d'un centre ancien.
 const FRAGMENT = `
 float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -192,6 +192,14 @@ void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
     float grain = h21(floor(p.xy * 0.9 + p.z * 0.7));
     c = toLinear(v_evTint) * (0.93 + 0.14 * grain) * light * 1.06;
     glow = toLinear(v_evTint) * vec3(1.0, 0.74, 0.42) * 0.42 * step(8.9, fsInput.attributes.texCoord_0.x) * (1.0 - day);
+  } else if (kind < 4.5) {
+    // Tranche d'un morceau de terrain : des strates, d'épaisseur v_evFacade.w.
+    vec2 q = vec2(v_evFacade.x, v_evFacade.y) / max(v_evFacade.w, 1.0);
+    float bed = q.y + 0.35 * cloud(vec3(q.x * 0.35, q.y * 0.5, 1.0)) + 0.12 * cloud(vec3(q * 2.1, 5.0));
+    float tone = h21(vec2(floor(bed), 3.0));
+    float soft = max(fwidth(bed), 1e-4);
+    float joint = smoothstep(0.0, 0.10 + soft, fract(bed));
+    c = toLinear(v_evTint) * mix(0.78, 1.22, tone) * mix(0.72, 1.0, joint) * light;
   } else {
     // Hangars : bardage nervuré, portes de quai, bandeau haut.
     vec2 q = vec2(v_evFacade.x * 3.0, v_evFacade.y);
@@ -210,6 +218,42 @@ void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
   material.diffuse = c + glow;
 }`
 
+let serial = 0
+
+/** Solide affiché avec les matières du site. `grow` : 0 s'il doit sortir de terre, 1 s'il est déjà debout. */
+export async function solid(glb, modelMatrix, grow) {
+  const shader = new CustomShader({
+    lightingModel: LightingModel.UNLIT,
+    uniforms: {
+      u_grow: { type: UniformType.FLOAT, value: grow },
+      u_sun: { type: UniformType.VEC3, value: new Cartesian3(0.4, -0.5, 0.75) },
+    },
+    varyings: { v_evFacade: VaryingType.VEC4, v_evTint: VaryingType.VEC3, v_evNormal: VaryingType.VEC3 },
+    vertexShaderText: VERTEX,
+    fragmentShaderText: FRAGMENT,
+  })
+  const model = await Model.fromGltfAsync({
+    gltf: glb,
+    // Sans adresse distincte, Cesium réutilise la géométrie du premier solide pour tous les autres.
+    basePath: `solide/${++serial}/`,
+    modelMatrix,
+    upAxis: Axis.Z,
+    forwardAxis: Axis.X,
+    customShader: shader,
+    incrementallyLoadTextures: false,
+    allowPicking: false,
+  })
+  return { model, shader }
+}
+
+/** Direction du soleil dans un repère local est/nord/haut. */
+export function localSun(frame, sunWC, out) {
+  out.x = frame[0] * sunWC.x + frame[1] * sunWC.y + frame[2] * sunWC.z
+  out.y = frame[4] * sunWC.x + frame[5] * sunWC.y + frame[6] * sunWC.z
+  out.z = frame[8] * sunWC.x + frame[9] * sunWC.y + frame[10] * sunWC.z
+  return out
+}
+
 export class City3D {
   enabled = true
   covered = false
@@ -219,7 +263,6 @@ export class City3D {
   #chunks = new Map()
   #loading = 0
   #since = 0
-  #serial = 0
   #sun = new Cartesian3(0, 0, 1)
   #sharpNow = false
 
@@ -305,27 +348,7 @@ export class City3D {
       if (!built || this.#chunks.get(key) !== chunk) return
       const origin = Cartesian3.fromDegrees(built.lon, built.lat, built.height)
       const grow = chunk.model ? 1 : 0
-      const shader = new CustomShader({
-        lightingModel: LightingModel.UNLIT,
-        uniforms: {
-          u_grow: { type: UniformType.FLOAT, value: grow },
-          u_sun: { type: UniformType.VEC3, value: new Cartesian3(0.4, -0.5, 0.75) },
-        },
-        varyings: { v_evFacade: VaryingType.VEC4, v_evTint: VaryingType.VEC3, v_evNormal: VaryingType.VEC3 },
-        vertexShaderText: VERTEX,
-        fragmentShaderText: FRAGMENT,
-      })
-      const model = await Model.fromGltfAsync({
-        gltf: built.glb,
-        // Sans adresse distincte, Cesium réutilise la géométrie du premier quartier pour tous les autres.
-        basePath: `quartier/${++this.#serial}/`,
-        modelMatrix: Transforms.eastNorthUpToFixedFrame(origin),
-        upAxis: Axis.Z,
-        forwardAxis: Axis.X,
-        customShader: shader,
-        incrementallyLoadTextures: false,
-        allowPicking: false,
-      })
+      const { model, shader } = await solid(built.glb, Transforms.eastNorthUpToFixedFrame(origin), grow)
       if (this.#chunks.get(key) !== chunk) {
         model.destroy()
         return
@@ -359,11 +382,7 @@ export class City3D {
     const { camera, context } = this.scene
     const sunWC = context.uniformState.sunDirectionWC
     if (this.#chunks.size) {
-      const inv = Transforms.eastNorthUpToFixedFrame(camera.positionWC)
-      // Direction du soleil dans le repère local est/nord/haut (colonnes de la matrice).
-      this.#sun.x = inv[0] * sunWC.x + inv[1] * sunWC.y + inv[2] * sunWC.z
-      this.#sun.y = inv[4] * sunWC.x + inv[5] * sunWC.y + inv[6] * sunWC.z
-      this.#sun.z = inv[8] * sunWC.x + inv[9] * sunWC.y + inv[10] * sunWC.z
+      localSun(Transforms.eastNorthUpToFixedFrame(camera.positionWC), sunWC, this.#sun)
     }
     this.count = 0
     for (const chunk of this.#chunks.values()) {

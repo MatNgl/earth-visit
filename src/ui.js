@@ -1,5 +1,6 @@
 // L'interface : recherche, escales, altimètre, réglages.
 import { Math as CMath } from 'cesium'
+import { CompareUI } from './compare-ui.js'
 import { CITIES, STOPS } from './data/places.js'
 import { clamp, distance, formatAltitude, formatCoords } from './geo.js'
 import { liquidGlass, moveDrop } from './glass.js'
@@ -26,8 +27,9 @@ export class UI {
   #goal = null
   #searchId = 0
 
-  constructor({ rig, bird, labels, city, wind, globe, photoreal, borders }) {
+  constructor({ rig, bird, labels, city, wind, globe, photoreal, borders, compare }) {
     Object.assign(this, { rig, bird, labels, city, wind, globe, photoreal, borders })
+    this.sizes = new CompareUI(compare, { hint: (...a) => this.hint(...a), start: () => this.start() })
     this.#stops()
     this.#gauge()
     this.#search()
@@ -50,6 +52,10 @@ export class UI {
         else bird.start()
       },
       settings: () => this.#panel(!$('#settings').classList.contains('open')),
+      compare: () => {
+        this.#panel(false)
+        this.sizes.open(!this.sizes.isOpen)
+      },
     }
     for (const b of document.querySelectorAll('[data-act]')) b.addEventListener('click', () => acts[b.dataset.act](b))
 
@@ -62,12 +68,14 @@ export class UI {
     const touch = matchMedia('(pointer: coarse)').matches
     bird.onChange = (on) => {
       document.body.classList.toggle('flying-bird', on)
+      if (on) this.sizes.open(false)
       const b = $('[data-act=bird]')
       b.setAttribute('aria-pressed', String(on))
       b.querySelector('span').textContent = on ? 'Arrêter le vol' : 'Voler'
       if (on) this.hint(touch ? 'Glissez le doigt pour vous diriger' : 'Dirigez à la souris ou aux flèches. Maj pour accélérer, Échap pour arrêter.', 7000)
     }
     addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && this.sizes.isOpen && !bird.active) this.sizes.open(false)
       if (e.target.closest?.('input, [role=slider]') || bird.active) return
       if (e.key === '+' || e.key === '=') rig.zoomBy(-0.7)
       else if (e.key === '-') rig.zoomBy(0.7)
@@ -80,6 +88,7 @@ export class UI {
 
   #panel(open) {
     const panel = $('#settings')
+    if (open && matchMedia('(max-width: 720px)').matches) this.sizes.open(false)
     panel.classList.toggle('open', open)
     panel.inert = !open
     $('[data-act=settings]').setAttribute('aria-expanded', String(open))

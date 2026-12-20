@@ -327,18 +327,21 @@ export class Rig {
     }
   }
 
-  #viewAt({ lon, lat, heading = 20, pitch = -30, range = 2300 }, ground) {
+  /** `rise` : hauteur visée au-dessus du sol. */
+  #viewAt({ lon, lat, heading = 20, pitch = -30, range = 2300, rise = 0 }, ground) {
     return {
-      target: Cartesian3.fromDegrees(lon, lat, ground + this.surface.offset(lon, lat)),
+      target: Cartesian3.fromDegrees(lon, lat, ground + rise + this.surface.offset(lon, lat)),
       heading: CMath.toRadians(heading),
       pitch: CMath.toRadians(pitch),
       range,
     }
   }
 
-  async #groundAt({ lon, lat }) {
+  /** Altitude où se poser : le sol, ou le relief posé dessus, sauf si `bare` demande le sol nu. */
+  async #groundAt({ lon, lat, bare }) {
     const [h] = await groundPool.run('heights', { points: [[lon, lat]] }).catch(() => [0])
-    return h
+    const top = bare ? null : this.surface.pieces?.topAt(Cartographic.fromDegrees(lon, lat))
+    return Math.max(h, (top ?? 0) - this.surface.offset(lon, lat))
   }
 
   /** Vue d'un lieu, posée sur son altitude réelle. */

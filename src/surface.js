@@ -1,5 +1,5 @@
 // Répond à « où est le sol ? » et « y a-t-il un immeuble ici ? », quel que soit le rendu affiché.
-import { Cartographic, Math as CMath } from 'cesium'
+import { Cartesian3, Cartographic, Math as CMath } from 'cesium'
 import { groundPool } from './workers.js'
 
 /** Marge sous laquelle la caméra ne descend jamais, au-dessus du sol ou d'un toit. */
@@ -8,6 +8,8 @@ export const MARGIN = 9
 export class Surface {
   tileset = null
   city = null
+  /** Morceaux de relief posés par la comparaison des tailles : ils arrêtent le regard et la caméra. */
+  pieces = null
   #last = 0
   #probe = null
   #sounding = false
@@ -18,6 +20,13 @@ export class Surface {
   }
 
   pick(ray) {
+    const ground = this.#pickGround(ray)
+    const piece = this.pieces?.pick(ray)
+    if (!piece || !ground) return piece ?? ground
+    return Cartesian3.distanceSquared(ray.origin, piece) < Cartesian3.distanceSquared(ray.origin, ground) ? piece : ground
+  }
+
+  #pickGround(ray) {
     return this.tileset?.show ? this.tileset.pick(ray, this.scene.frameState) : this.scene.globe.pick(ray, this.scene)
   }
 
@@ -48,6 +57,11 @@ export class Surface {
     return h ?? this.#last
   }
 
+  /** Altitude du sol ou du relief posé par-dessus. */
+  topAt(carto) {
+    return Math.max(this.heightAt(carto), this.pieces?.topAt(carto) ?? -Infinity)
+  }
+
   get settled() {
     return this.tileset?.show ? this.tileset.tilesLoaded : this.scene.globe.tilesLoaded
   }
@@ -57,7 +71,7 @@ export class Surface {
     const ground = this.#ground(carto)
     const roof = this.tileset?.show || !this.city?.enabled ? 0
       : this.city.roofAt(CMath.toDegrees(carto.longitude), CMath.toDegrees(carto.latitude))
-    return Math.max(0, ground ?? 0) + roof + MARGIN
+    return Math.max(0, (ground ?? 0) + roof, this.pieces?.topAt(carto) ?? 0) + MARGIN
   }
 
   /** Hauteur de la caméra au-dessus du sol. */

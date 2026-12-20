@@ -44,6 +44,18 @@
       </form>
     </section>
 
+    <section id="compare" class="glass sheet" data-frost="9" data-pull="60" aria-labelledby="compare-title" inert>
+      <header><h2 id="compare-title">Tailles réelles</h2><button type="button" class="close" aria-label="Fermer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17" /></svg></button></header>
+      <div id="placed" hidden>
+        <ul></ul>
+        <label class="row" id="sea-row"><span>Altitudes depuis la mer</span><input id="from-sea" type="checkbox" role="switch" checked /></label>
+        <div class="acts"><button type="button" id="see">Tout voir</button><button type="button" id="bring">Amener ici</button><button type="button" id="clear">Tout retirer</button></div>
+      </div>
+      <div id="kinds" role="group" aria-label="Type d’élément"><button type="button" data-kind="relief">Montagnes</button><button type="button" data-kind="landmark">Monuments</button><button type="button" data-kind="country">Pays</button></div>
+      <input id="peak" type="search" placeholder="Un autre sommet ou relief" aria-label="Chercher un autre sommet ou relief" autocomplete="off" />
+      <ul id="sizes"></ul>
+    </section>
+
     <section class="intro">
       <p class="title" aria-hidden="true">Earth Visit</p>
       <p>Choisissez une destination, ou approchez-vous <span class="mouse">avec la molette</span><span class="touch">en écartant deux doigts</span>.</p>
@@ -73,6 +85,7 @@
         <button type="button" data-act="tilt" title="Incliner" aria-label="Incliner la vue"><svg viewBox="0 0 24 24"><path d="M7.5 7h9l4 10.5h-17Z" /><path d="M5.6 12h12.8M12 7v10.5" /></svg></button>
         <button type="button" data-act="circle" title="Tourner autour" aria-pressed="false" aria-label="Tourner autour du lieu"><svg viewBox="0 0 24 24"><path d="M20 9.6C18.7 7.2 15.6 5.5 12 5.5c-4.7 0-8.5 2.9-8.5 6.5s3.8 6.5 8.5 6.5c4 0 7.4-2.1 8.3-5" /><path d="M20.5 5.2v4.6h-4.6" /></svg></button>
       </div>
+      <button type="button" data-act="compare" class="glass match" aria-expanded="false" aria-controls="compare" title="Comparer des tailles réelles"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 19.5 10 5l7.5 14.5Z" /><path d="m14.8 14.2 2.4-3.7 4.3 9h-4" /></svg><span>Comparer</span></button>
       <button type="button" data-act="bird" class="glass bird" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M2.5 9.5c3.6-1.7 7-.8 9.5 4 2.5-4.8 5.9-5.7 9.5-4" /></svg><span>Voler</span></button>
     </nav>
 

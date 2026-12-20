@@ -83,7 +83,7 @@ export class Borders {
     if (this.#shown) {
       const { primitive, front, behind } = this.#shown
       primitive.show = alpha > 0.01
-      for (const [look, k] of [[front, 0.78], [behind, 0.3]]) {
+      for (const [look, k] of [[front, 0.78], [behind, this.surface.pieces?.covers ? 0 : 0.3]]) {
         look.material.uniforms.color.alpha = alpha * k
         look.material.uniforms.outlineColor.alpha = alpha * k * 0.5
       }
