@@ -1,5 +1,7 @@
 # Earth Visit
 
+**[Ouvrir le site](https://matngl.github.io/earth-visit/)**
+
 Visitez la Terre sans coupure : la planète tourne, on descend vers une ville, et on finit par la survoler comme un oiseau. Une seule scène, aucun rechargement.
 
 ![Grenoble vue depuis Earth Visit](docs/grenoble.jpg)
@@ -26,7 +28,7 @@ npm run build    # version de production dans dist/
 npm test
 ```
 
-Aucune clé n'est nécessaire.
+Aucune clé n'est nécessaire. Chaque envoi sur `main` met le site à jour (`.github/workflows/pages.yml`).
 
 ## Comment c'est fait
 
