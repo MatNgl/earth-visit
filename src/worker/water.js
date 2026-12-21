@@ -7,6 +7,44 @@ const SIZE = 256
 const OCEAN = 'rgb(14 66 96)'
 const TINT = { ocean: 'rgb(14 66 96 / 60%)', lake: 'rgb(18 66 86 / 56%)', river: 'rgb(20 68 88 / 58%)' }
 
+const shapes = new WeakMap()
+
+/** Formes d'une couche, lues une seule fois et munies de leur emprise : une tuile sert à des dizaines de dalles. */
+function shapesOf(layer, pick) {
+  let known = shapes.get(layer)
+  if (known) return known
+  known = []
+  for (let i = 0; i < layer.length; i++) {
+    const f = layer.feature(i)
+    const kind = pick(f)
+    if (!kind) continue
+    const rings = f.loadGeometry()
+    let [w, n, e, s] = [Infinity, Infinity, -Infinity, -Infinity]
+    for (const ring of rings) {
+      for (const { x, y } of ring) {
+        if (x < w) w = x
+        if (x > e) e = x
+        if (y < n) n = y
+        if (y > s) s = y
+      }
+    }
+    known.push({ kind, rings, w, n, e, s, area: f.type === 3 })
+  }
+  shapes.set(layer, known)
+  return known
+}
+
+/** Vrai si la forme touche le carré de `side` unités placé en (x, y), avec une marge pour l'épaisseur des traits. */
+const touches = (f, x, y, side) => f.e > x - 60 && f.w < x + side + 60 && f.s > y - 60 && f.n < y + side + 60
+
+function waterKind(f) {
+  const c = f.properties.class
+  if (f.type !== 3 || c === 'swimming_pool' || f.properties.brunnel === 'tunnel') return null
+  return c === 'ocean' || c === 'river' ? c : 'lake'
+}
+
+const bridgeKind = (f) => ((f.type === 3 ? f.properties.class === 'bridge' : f.properties.brunnel === 'bridge') ? (f.properties.class ?? 'autre') : null)
+
 /**
  * Trace l'eau de la tuile z/x/y dans un carré de `size` pixels. `paint(type)` est appelé pour chaque tracé.
  * Renvoie false quand la tuile n'a pas d'eau.
@@ -19,16 +57,15 @@ export async function traceWater(ctx, { z, x, y, size, flip = false }, paint) {
   const scale = (size / layer.extent) * k
   const ox = (x % k) * size
   const oy = (y % k) * size
+  const side = layer.extent / k
+  const near = shapesOf(layer, waterKind).filter((f) => touches(f, (x % k) * side, (y % k) * side, side))
   let drawn = false
   for (const kind of ['ocean', 'lake', 'river']) {
     let any = false
     ctx.beginPath()
-    for (let i = 0; i < layer.length; i++) {
-      const f = layer.feature(i)
-      const c = f.properties.class
-      if (f.type !== 3 || c === 'swimming_pool' || f.properties.brunnel === 'tunnel') continue
-      if ((c === 'ocean' || c === 'river' ? c : 'lake') !== kind) continue
-      for (const ring of f.loadGeometry()) {
+    for (const f of near) {
+      if (f.kind !== kind) continue
+      for (const ring of f.rings) {
         ring.forEach((p, n) => {
           const py = p.y * scale - oy
           ctx[n ? 'lineTo' : 'moveTo'](p.x * scale - ox, flip ? size - py : py)
@@ -59,20 +96,19 @@ async function cutBridges(ctx, { z, x, y, size, flip = false }) {
   ctx.globalCompositeOperation = 'destination-out'
   ctx.globalAlpha = 1
   ctx.lineCap = 'butt'
-  for (let i = 0; i < layer.length; i++) {
-    const f = layer.feature(i)
-    const { class: kind, brunnel } = f.properties
-    if (f.type === 3 ? kind !== 'bridge' : brunnel !== 'bridge') continue
+  const side = layer.extent / k
+  for (const f of shapesOf(layer, bridgeKind)) {
+    if (!touches(f, (x % k) * side, (y % k) * side, side)) continue
     ctx.beginPath()
-    for (const ring of f.loadGeometry()) {
+    for (const ring of f.rings) {
       ring.forEach((p, n) => {
         const py = p.y * scale - oy
         ctx[n ? 'lineTo' : 'moveTo'](p.x * scale - ox, flip ? size - py : py)
       })
     }
-    if (f.type === 3) ctx.fill()
+    if (f.area) ctx.fill()
     else {
-      ctx.lineWidth = Math.max(1, (DECK[kind] ?? 8) / metres)
+      ctx.lineWidth = Math.max(1, (DECK[f.kind] ?? 8) / metres)
       ctx.stroke()
     }
   }
