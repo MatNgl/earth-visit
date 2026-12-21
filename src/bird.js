@@ -164,8 +164,10 @@ export class Bird {
     this.#widen *= keep
     const done = Math.abs(this.#roll) < 0.001 && Math.abs(this.#widen) < 0.001
     camera.frustum.fov = done ? this.#fov : this.#fov * (1 + this.#widen)
-    // À la verticale, cap et roulis se confondent : un voyage qui commence redresse déjà la vue.
-    if (!this.rig.flying && camera.pitch > -1.2) camera.setView({ orientation: { heading: camera.heading, pitch: camera.pitch, roll: done ? 0 : this.#roll } })
+    // Un voyage replace la caméra bien droite à chaque image : on y ajoute ce qui reste de roulis.
+    // Hors voyage, rien à faire à la verticale, où cap et roulis se confondent.
+    if (this.rig.flying) camera.twistRight(done ? 0 : this.#roll)
+    else if (camera.pitch > -1.2) camera.setView({ orientation: { heading: camera.heading, pitch: camera.pitch, roll: done ? 0 : this.#roll } })
     if (done) this.#fov = 0
   }
 

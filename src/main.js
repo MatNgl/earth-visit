@@ -9,7 +9,7 @@ import { plainGlass } from './glass.js'
 import { createGlobe } from './globe.js'
 import { Labels } from './labels.js'
 import { Photoreal } from './photoreal.js'
-import { Rig } from './rig.js'
+import { HOME, Rig } from './rig.js'
 import { Wind } from './sound.js'
 import { Surface } from './surface.js'
 import { UI } from './ui.js'
@@ -46,9 +46,9 @@ function boot() {
     return true
   }
   const orbit = () => {
-    rig.jump({ target: Cartesian3.fromDegrees(-12, 24, 0), heading: 0, pitch: -Math.PI / 2, range: 21000000 })
+    rig.jump({ target: Cartesian3.fromDegrees(-12, HOME.lat, 0), heading: 0, pitch: -Math.PI / 2, range: 21000000 })
     document.body.classList.remove('started')
-    rig.zoomTo(15500000)
+    rig.zoomTo(HOME.range)
   }
   orbit()
   if (readLink()) follow()

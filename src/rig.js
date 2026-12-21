@@ -11,6 +11,8 @@ import { groundPool } from './workers.js'
 const HALF = Math.PI / 2
 const MIN_RANGE = 160
 const MAX_RANGE = 26000000
+/** Vue du monde : toute la Terre, le nord en haut. */
+export const HOME = { lat: 24, range: 15500000 }
 /** Marge visée en voyage au-dessus du sol et des toits affichés, et avances auxquelles on les sonde (s). */
 const AIR = 4
 const AHEAD = [0.25, 0.5, 0.9]
@@ -474,6 +476,13 @@ export class Rig {
         lift.v -= gain * (flight.progress(t + 0.005) - flight.progress(t - 0.005)) * 100
       })
     })
+  }
+
+  /** Retour à la vue du monde : au-dessus du même méridien, le nord en haut, et la Terre se remet à tourner. */
+  async goHome() {
+    const lon = CMath.toDegrees(Cartographic.fromCartesian(this.look().target).longitude)
+    const arrived = await this.flyTo({ lon, lat: HOME.lat, h: 0, heading: 0, pitch: -90, range: HOME.range, bare: true }, { circle: false })
+    if (arrived) this.idle = 2.5
   }
 
   /** Décalage vertical qu'il faut au moins ajouter à cette position pour passer au-dessus du sol et des toits. */

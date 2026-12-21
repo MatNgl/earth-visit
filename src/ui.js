@@ -27,6 +27,8 @@ export class UI {
   #hintTimer
   #place = null
   #goal = null
+  /** Retour à la vue du monde en cours : plus aucun lieu à nommer. */
+  #leaving = false
   #warmTimer
   #nameTimer
   #drawn = {}
@@ -48,8 +50,10 @@ export class UI {
     const acts = {
       home: () => {
         bird.stop()
-        rig.touch()
-        rig.zoomTo(15500000)
+        this.#goal = null
+        this.#name(null)
+        this.#leaving = true
+        rig.goHome().then(() => (this.#leaving = false))
       },
       in: () => rig.zoomBy(-0.9),
       out: () => rig.zoomBy(0.9),
@@ -444,7 +448,7 @@ export class UI {
     const { circling, flying } = this.rig
     if (circling !== drawn.circling) this.#circle.setAttribute('aria-pressed', String((drawn.circling = circling)))
     // En voyage, la destination est déjà affichée : rien d'autre à chercher sous la caméra.
-    if (flying && this.#goal) return
+    if (flying && (this.#goal || this.#leaving)) return
 
     const c = this.rig.camera.positionCartographic
     let lon = CMath.toDegrees(c.longitude)
