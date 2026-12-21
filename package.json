@@ -14,7 +14,7 @@
   "dependencies": {
     "@fontsource-variable/archivo": "^5.3.1",
     "@mapbox/vector-tile": "^3.0.0",
-    "cesium": "^1.148.1",
+    "cesium": "1.148.1",
     "earcut": "^3.2.5",
     "pbf": "^5.2.1",
     "topojson-client": "^3.1.0",

@@ -1,14 +1,23 @@
 // Charge, affiche et libère les quartiers 3D autour du visiteur.
 import {
-  Axis, Cartesian2, Cartesian3, Cartographic, CustomShader, LightingModel, Math as CMath, Model, Transforms, UniformType,
-  VaryingType,
+  Axis, BoundingSphere, Cartesian2, Cartesian3, Cartesian4, Cartographic, CustomShader, Intersect, LightingModel, Math as CMath, Model,
+  Transforms, UniformType, VaryingType,
 } from 'cesium'
 import { inFrance } from './data/sources.js'
 import { latToY, lonToX, smoothstep, xToLon, yToLat } from './geo.js'
+import { WAVE, byUrgency, tileSpan, toRetire } from './quarters.js'
 import { cityPool } from './workers.js'
 
 const Z = 15
 const CEILING = 9000
+/** Au-delà de cette distance, un quartier ne se distingue plus de la photo du sol : on le retire sans le montrer. */
+const FORGET = 26000
+/** En voyage, rien ne part vers la carte graphique plus haut que ça : la caméra file et la ville ne se verrait pas. */
+const DESCENT = 300000
+/** Quartiers gardés en plus de ceux qu'on demande, pour revenir sur ses pas sans rien recharger. */
+const SPARE = 20
+const FADE = 0.45 // secondes, passage d'une version d'un quartier à la suivante
+const SINK = 0.6 // secondes, disparition d'un quartier
 
 const VERTEX = `
 void vertexMain(VertexInput vsInput, inout czm_modelVertexOutput vsOutput) {
@@ -22,7 +31,10 @@ void vertexMain(VertexInput vsInput, inout czm_modelVertexOutput vsOutput) {
     float t = czm_frameNumber * 0.018 + f.w * 40.0;
     vsOutput.positionMC.xy += vec2(sin(t + p.x * 0.05), cos(t * 0.83 + p.y * 0.05)) * 0.016 * clamp(f.y, 0.0, 14.0);
   }
-  vsOutput.positionMC.z -= max(f.y, 0.0) * (1.0 - u_grow);
+  // La ville pousse en vague depuis le point regardé (u_wave : centre, rayon atteint, largeur du front).
+  // Devant le front, tout reste caché sous le sol.
+  float k = smoothstep(0.0, 1.0, (u_wave.z - distance(p.xy, u_wave.xy)) / u_wave.w);
+  vsOutput.positionMC.z -= max(f.y, 0.0) * (1.0 - u_grow * k) + 12.0 * (1.0 - smoothstep(0.0, 0.1, k));
 }`
 
 // Types de surface (v_evFacade.z) : 0 toit photo, 1 mur, 2 feuillage, 3 matière unie, 4 tranche de terrain, 5 hangar, 6 brisis d'ardoise,
@@ -50,6 +62,11 @@ float pane2(vec2 f, vec2 lo, vec2 hi, vec2 w) {
 vec3 toLinear(vec3 c) { return pow(c, vec3(2.2)); }
 
 void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
+  // Deux versions d'un quartier se fondent point par point : chaque pixel montre l'une ou l'autre, jamais un trou.
+  if (u_fade < 1.0) {
+    float grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    if (u_fade > 0.0 ? grain >= u_fade : grain < -u_fade) discard;
+  }
   vec3 n = normalize(v_evNormal);
   float sun = max(dot(n, u_sun), 0.0);
   float day = smoothstep(-0.10, 0.16, u_sun.z);
@@ -227,6 +244,8 @@ export async function solid(glb, modelMatrix, grow) {
     uniforms: {
       u_grow: { type: UniformType.FLOAT, value: grow },
       u_sun: { type: UniformType.VEC3, value: new Cartesian3(0.4, -0.5, 0.75) },
+      u_wave: { type: UniformType.VEC4, value: new Cartesian4(0, 0, 1e7, 1) },
+      u_fade: { type: UniformType.FLOAT, value: 1 },
     },
     varyings: { v_evFacade: VaryingType.VEC4, v_evTint: VaryingType.VEC3, v_evNormal: VaryingType.VEC3 },
     vertexShaderText: VERTEX,
@@ -242,6 +261,8 @@ export async function solid(glb, modelMatrix, grow) {
     customShader: shader,
     incrementallyLoadTextures: false,
     allowPicking: false,
+    // Nos matières calculent leur propre lumière : sans ceci, Cesium relit la carte graphique pour chaque solide.
+    environmentMapOptions: { enabled: false },
   })
   return { model, shader }
 }
@@ -261,8 +282,16 @@ export class City3D {
   goal = null
   count = 0
   #chunks = new Map()
+  /** Versions affichées ou en cours d'envoi : { model, shader, sphere, seen }. */
+  #layers = new Set()
+  /** Quartiers fabriqués par les workers, en attente d'envoi à la carte graphique. */
+  #built = []
+  #trash = []
+  #raising = false
   #loading = 0
   #since = 0
+  #wanted = new Map()
+  #centre = null
   #sun = new Cartesian3(0, 0, 1)
   #sharpNow = false
 
@@ -273,13 +302,23 @@ export class City3D {
     const phone = matchMedia('(pointer: coarse)').matches
     const light = phone || memory < 4
     this.limit = light ? 14 : 78
+    this.spare = light ? 4 : SPARE
     this.sharp = light ? 0 : 1250
     this.medium = light ? 1600 : 2700
     this.reach = light ? 1600 : 5200
+    scene.primitives.add({ update: (frameState) => this.#draw(frameState), isDestroyed: () => false, destroy() {} })
   }
 
   get loading() {
-    return this.#loading
+    return this.#loading + this.#built.length + (this.#raising ? 1 : 0)
+  }
+
+  /** Cesium remet à jour chaque modèle à chaque image, même hors champ : on ne lui confie que les quartiers en vue. */
+  #draw(frameState) {
+    for (const layer of this.#layers) {
+      layer.seen = !layer.sphere || frameState.cullingVolume.computeVisibility(layer.sphere) !== Intersect.OUTSIDE
+      if (layer.seen) layer.model.update(frameState)
+    }
   }
 
   #focus() {
@@ -310,6 +349,7 @@ export class City3D {
     const fx = lonToX(lon, Z)
     const fy = latToY(lat, Z)
     const size = (40075016 * Math.cos(lat * CMath.RADIANS_PER_DEGREE)) / 2 ** Z
+    this.#centre = { fx, fy, size }
     const reach = Math.min(this.reach, 2600 + clearance * 3)
     const r = Math.ceil(reach / size)
     const list = []
@@ -322,18 +362,23 @@ export class City3D {
     list.sort((a, b) => a[0] - b[0])
     for (const [d, x, y] of list.slice(0, this.limit)) {
       const detail = this.#sharpNow && d < this.sharp && clearance < 4500 ? 3 : d < this.medium ? 2 : 1
-      wanted.set(`${x}/${y}`, { x, y, detail })
+      wanted.set(`${x}/${y}`, { x, y, d, detail })
     }
     return wanted
   }
 
+  /** Retire un quartier. Le modèle quitte l'écran tout de suite ; sa mémoire est rendue plus tard, un modèle par image. */
   #drop(key, chunk) {
-    if (chunk.model) this.scene.primitives.remove(chunk.model)
+    for (const layer of [chunk.layer, chunk.old]) this.#discard(layer)
     this.#chunks.delete(key)
   }
 
-  async #load(key, want) {
-    const chunk = this.#chunks.get(key) ?? { detail: 0 }
+  #discard(layer) {
+    if (layer && this.#layers.delete(layer)) this.#trash.push(layer.model)
+  }
+
+  async #build(key, want) {
+    const chunk = this.#chunks.get(key) ?? { x: want.x, y: want.y, detail: 0, rise: 1, buildings: 0 }
     chunk.busy = true
     this.#chunks.set(key, chunk)
     this.#loading++
@@ -343,29 +388,84 @@ export class City3D {
       const built = await cityPool.run('chunk', {
         x: want.x, y: want.y, detail: want.detail, french: inFrance(lon, lat), trees: [0, 0, 1300, 2600][want.detail],
       })
-      chunk.detail = want.detail
-      if (built) chunk.roofs = built.roofs
-      if (!built || this.#chunks.get(key) !== chunk) return
-      const origin = Cartesian3.fromDegrees(built.lon, built.lat, built.height)
-      const grow = chunk.model ? 1 : 0
-      const { model, shader } = await solid(built.glb, Transforms.eastNorthUpToFixedFrame(origin), grow)
-      if (this.#chunks.get(key) !== chunk) {
-        model.destroy()
-        return
+      if (built) this.#built.push({ key, chunk, built, detail: want.detail })
+      else {
+        chunk.detail = want.detail
+        chunk.busy = false
       }
-      const previous = chunk.model
-      this.scene.primitives.add(model)
-      model.readyEvent.addEventListener(() => {
-        if (previous) this.scene.primitives.remove(previous)
-        chunk.ready = true
-      })
-      Object.assign(chunk, { model, shader, grow, ready: false, buildings: built.buildings })
     } catch (error) {
-      chunk.retryAt = performance.now() + 8000
-      console.warn(`Quartier ${key} indisponible :`, error.message)
+      this.#fail(key, chunk, error)
     } finally {
-      chunk.busy = false
       this.#loading--
+    }
+  }
+
+  #fail(key, chunk, error) {
+    chunk.busy = false
+    chunk.retryAt = performance.now() + 8000
+    console.warn(`Quartier ${key} indisponible :`, error.message)
+  }
+
+  /** Envoie un quartier à la carte graphique, puis l'affiche. Un seul à la fois. */
+  async #raise({ key, chunk, built, detail }) {
+    const gone = () => this.#chunks.get(key) !== chunk
+    if (gone()) return
+    this.#raising = true
+    let layer
+    try {
+      const origin = Cartesian3.fromDegrees(built.lon, built.lat, built.height)
+      layer = await solid(built.glb, Transforms.eastNorthUpToFixedFrame(origin), 1)
+      // Tous les quartiers partagent le même soleil : inutile de le recopier dans chacun à chaque image.
+      layer.shader.uniforms.u_sun.value = this.#sun
+      this.#layers.add(layer)
+      await new Promise((resolve, reject) => {
+        layer.model.readyEvent.addEventListener(resolve)
+        layer.model.errorEvent.addEventListener(reject)
+      })
+      if (gone()) throw new Error('retiré entre-temps')
+      layer.sphere = BoundingSphere.clone(layer.model.boundingSphere)
+      if (chunk.layer) {
+        this.#discard(chunk.old)
+        chunk.old = chunk.layer
+        chunk.fade = 0
+      } else this.#rise(chunk)
+      Object.assign(chunk, { layer, detail, roofs: built.roofs, buildings: built.buildings, busy: false, retryAt: 0 })
+      this.#dress(chunk)
+    } catch (error) {
+      this.#discard(layer)
+      if (!gone()) this.#fail(key, chunk, error)
+    } finally {
+      this.#raising = false
+    }
+  }
+
+  /** La vague part du point regardé et atteint d'abord le bord le plus proche du quartier. */
+  #rise(chunk) {
+    const span = tileSpan(chunk.x, chunk.y, this.#centre.fx, this.#centre.fy, this.#centre.size)
+    chunk.wave = new Cartesian4(span.x, span.y, span.near, WAVE.width)
+    chunk.end = span.far + WAVE.width
+  }
+
+  #animate(chunk, dt) {
+    if (chunk.wave.z < chunk.end) {
+      chunk.wave.z += dt * WAVE.speed
+      if (chunk.wave.z >= chunk.end) chunk.wave.z = 1e7
+    } else if (chunk.old) chunk.fade = Math.min(1, chunk.fade + dt / FADE)
+    else if (chunk.rise === (chunk.leaving ? 0 : 1)) return
+    chunk.rise = Math.min(1, Math.max(0, chunk.rise + (chunk.leaving ? -1 : 1) * dt / SINK))
+    this.#dress(chunk)
+    if (chunk.old && chunk.fade === 1) {
+      this.#discard(chunk.old)
+      chunk.old = null
+    }
+  }
+
+  #dress({ layer, old, wave, rise, fade }) {
+    for (const part of old ? [layer, old] : [layer]) {
+      const { uniforms } = part.shader
+      uniforms.u_wave.value = wave
+      uniforms.u_grow.value = smoothstep(0, 1, rise)
+      uniforms.u_fade.value = !old ? 1 : part === layer ? Math.max(0.001, fade) : -fade
     }
   }
 
@@ -379,38 +479,69 @@ export class City3D {
   }
 
   update(dt) {
-    const { camera, context } = this.scene
-    const sunWC = context.uniformState.sunDirectionWC
-    if (this.#chunks.size) {
-      localSun(Transforms.eastNorthUpToFixedFrame(camera.positionWC), sunWC, this.#sun)
+    const { scene } = this
+    const { camera } = scene
+    // Un envoi de géométrie et un de texture par image au plus, sauf pour les tuiles de Google, bien plus nombreuses.
+    if (scene.jobScheduler) scene.jobScheduler._totalBudget = this.surface.tileset?.show ? 50 : 0.1
+    if (this.#layers.size) {
+      localSun(Transforms.eastNorthUpToFixedFrame(camera.positionWC), scene.context.uniformState.sunDirectionWC, this.#sun)
     }
     this.count = 0
-    for (const chunk of this.#chunks.values()) {
-      if (!chunk.model) continue
+    for (const [key, chunk] of this.#chunks) {
+      if (!chunk.layer) continue
       this.count += chunk.buildings
-      chunk.shader.setUniform('u_sun', this.#sun)
-      if (chunk.ready && chunk.grow < 1) {
-        chunk.grow = Math.min(1, chunk.grow + dt / 0.9)
-        chunk.shader.setUniform('u_grow', smoothstep(0, 1, chunk.grow))
-      }
+      this.#animate(chunk, dt)
+      if (chunk.leaving && (chunk.rise === 0 || !chunk.layer.seen)) this.#drop(key, chunk)
+    }
+    this.#trash.shift()?.destroy()
+
+    const calm = !this.goal || camera.positionCartographic.height < DESCENT
+    if (this.#built.length && !this.#raising && calm) {
+      // Le plus proche d'abord ; ce qu'on ne demande plus et qui ne s'est jamais vu est oublié.
+      const distance = ({ key }) => this.#wanted.get(key)?.d ?? Infinity
+      const next = this.#built.reduce((a, b) => (distance(b) < distance(a) ? b : a))
+      this.#built.splice(this.#built.indexOf(next), 1)
+      if (distance(next) === Infinity) {
+        next.chunk.busy = false
+        if (!next.chunk.layer && this.#chunks.get(next.key) === next.chunk) this.#chunks.delete(next.key)
+      } else this.#raise(next)
     }
 
     this.#since += dt
     if (this.#since < 0.25) return
     this.#since = 0
-    const wanted = this.#plan()
+    this.#wanted = this.#plan()
+    this.#retire()
+    if (this.#built.length > 11) return
     const now = performance.now()
-    const keep = (this.goal || this.surface.clearance() < CEILING * 1.5) && this.enabled && !this.covered
-    for (const [key, chunk] of this.#chunks) {
-      if (!wanted.has(key) && (!keep || !chunk.busy)) {
-        if (!keep || this.#chunks.size > this.limit + 14 || wanted.size > 0) this.#drop(key, chunk)
-      }
-    }
-    for (const [key, want] of wanted) {
-      if (this.#loading >= (this.goal ? 3 : 5)) break
+    const todo = []
+    for (const [key, want] of this.#wanted) {
       const chunk = this.#chunks.get(key)
-      if (chunk?.busy || (chunk?.retryAt ?? 0) > now) continue
-      if (!chunk || chunk.detail < want.detail) this.#load(key, want)
+      if (chunk?.busy || chunk?.detail >= want.detail || (chunk?.retryAt ?? 0) > now) continue
+      todo.push({ ...want, key, has: Boolean(chunk?.layer) })
+    }
+    for (const want of byUrgency(todo, this.medium)) {
+      if (this.#loading >= (this.goal ? 3 : 5)) break
+      this.#build(want.key, want)
+    }
+  }
+
+  #retire() {
+    const c = this.scene.camera.positionCartographic
+    const lat = CMath.toDegrees(c.latitude)
+    const [cx, cy] = [lonToX(CMath.toDegrees(c.longitude), Z), latToY(lat, Z)]
+    const size = (40075016 * Math.cos(c.latitude)) / 2 ** Z
+    const on = this.enabled && !this.covered
+    const extra = []
+    for (const [key, chunk] of this.#chunks) {
+      chunk.leaving = false
+      if (this.#wanted.has(key) || (chunk.busy && !chunk.layer)) continue
+      extra.push([on ? Math.hypot((chunk.x + 0.5 - cx) * size, (chunk.y + 0.5 - cy) * size, c.height) : Infinity, key])
+    }
+    for (const key of toRetire(extra, this.#chunks.size, this.limit + this.spare, FORGET)) {
+      const chunk = this.#chunks.get(key)
+      chunk.leaving = true
+      if (!chunk.layer) this.#drop(key, chunk)
     }
   }
 }

@@ -12,7 +12,7 @@ Visitez la Terre sans coupure : la planète tourne, on descend vers une ville, e
 - **Se promener** : molette ou pincement pour zoomer, glisser pour déplacer, clic droit maintenu pour tourner et incliner, double-clic pour s'approcher.
 - **Voler** : le bouton « Voler » donne les commandes à la souris, au doigt ou aux flèches. L'oiseau évite le relief et longe les façades.
 - **Voir les limites des villes** : un trait léger sépare les communes quand on prend de la hauteur (réglage activable ou non). En France, la commune survolée est nommée.
-- **Comparer les tailles réelles** : le bouton « Comparer » pose une montagne, un monument ou un pays là où vous êtes, sans changer son échelle. Plusieurs éléments se rangent côte à côte, avec leurs règles graduées, et se déplacent à la souris.
+- **Comparer les tailles réelles** : le bouton « Comparer » pose une montagne, un monument ou un pays là où vous êtes, sans changer son échelle. Un clic sur un élément l'affiche, un second le retire. Plusieurs éléments se rangent côte à côte, avec leurs règles graduées, et se déplacent à la souris.
 - **Changer l'heure** : les fenêtres et les rues s'allument à la tombée de la nuit.
 - **Partager une vue** : l'adresse de la page contient la position exacte.
 
@@ -51,6 +51,8 @@ Les contours de pays viennent de Natural Earth, qui dessine les territoires admi
 Hors de France, OpenStreetMap ne connaît pas toujours la hauteur des immeubles : elle est alors estimée d'après la densité du quartier. Les façades et les fenêtres sont inventées, elles ne reproduisent pas les vraies.
 
 L'interface imite le Liquid Glass d'Apple avec une vraie réfraction (`glass.js`). Seuls les navigateurs Chromium savent l'afficher ; Safari et Firefox reçoivent un verre dépoli.
+
+La fluidité tient à `gpu.js` : les programmes graphiques sont compilés en parallèle et à l'avance, au lieu de figer l'image en plein vol. Ce fichier s'appuie sur des rouages internes de Cesium, d'où la version figée dans `package.json` ; à revérifier avant toute mise à jour.
 
 ## Rendu photoréaliste, en option
 

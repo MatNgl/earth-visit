@@ -14,9 +14,19 @@ export class Surface {
   #probe = null
   #sounding = false
   #soundedAt = 0
+  // Réponses de l'image en cours : la même question revient plusieurs fois, et chaque réponse coûte un parcours des tuiles.
+  #heights = new Map()
+  #rays = []
 
   constructor(scene) {
     this.scene = scene
+    // Les tuiles ne changent que pendant le rendu ou entre deux images.
+    for (const event of [scene.preUpdate, scene.postRender]) event.addEventListener(() => this.#forget())
+  }
+
+  #forget() {
+    this.#heights.clear()
+    this.#rays.length = 0
   }
 
   pick(ray) {
@@ -27,11 +37,26 @@ export class Surface {
   }
 
   #pickGround(ray) {
+    const { origin, direction } = ray
+    const known = this.#rays.find((r) => Cartesian3.equals(r.origin, origin) && Cartesian3.equals(r.direction, direction))
+    if (known) return known.hit && Cartesian3.clone(known.hit)
+    const hit = this.#trace(ray)
+    this.#rays.push({ origin: Cartesian3.clone(origin), direction: Cartesian3.clone(direction), hit: hit && Cartesian3.clone(hit) })
+    return hit
+  }
+
+  #trace(ray) {
     return this.tileset?.show ? this.tileset.pick(ray, this.scene.frameState) : this.scene.globe.pick(ray, this.scene)
   }
 
   /** Altitude du sol affiché, ou undefined si rien n'est encore chargé à cet endroit. */
   #ground(carto) {
+    const key = `${carto.longitude}/${carto.latitude}`
+    if (!this.#heights.has(key)) this.#heights.set(key, this.#measure(carto))
+    return this.#heights.get(key)
+  }
+
+  #measure(carto) {
     if (!this.tileset?.show) return this.scene.globe.getHeight(carto)
     // Les tuiles photoréalistes ne se mesurent que dans le champ de vision : ailleurs, on prend le relief.
     const seen = this.tileset.getHeight(carto, this.scene)

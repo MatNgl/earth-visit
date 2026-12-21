@@ -6,7 +6,7 @@ import {
 } from 'cesium'
 import { localSun, solid } from './city3d.js'
 import { RAD, distance, smoothstep } from './geo.js'
-import { capOf, formatArea, formatHeight, lineUp, travel, viewRange } from './lineup.js'
+import { capOf, formatArea, formatHeight, framed, growth, keyOf, lineUp, travel, veil, viewRange } from './lineup.js'
 import { piecePool } from './workers.js'
 import { reliefHeight } from './worker/relief.js'
 
@@ -15,99 +15,220 @@ export const MAX_PIECES = 8
 const PARIS = { lon: 2.2945, lat: 48.8584, heading: 128 * RAD }
 const FAR = 400000
 
-const line = (alpha) => Material.fromType('PolylineOutline', {
-  color: Color.fromCssColorString('#ffe28a').withAlpha(alpha), outlineColor: Color.fromCssColorString('#0a1626').withAlpha(alpha * 0.6), outlineWidth: 1.2,
-})
+const TYPES = ['relief', 'landmark', 'country']
+/** Temps laissé aux clics suivants avant de déplacer la caméra : plusieurs ajouts ne font qu'un voyage. */
+const PATIENCE = 320
+/** De combien la base d'un élément replié descend sous le sol, pour ne rien laisser dépasser. */
+const sink = { relief: (r) => 8 + r * 0.001, landmark: (r) => 4 + r * 0.08, country: () => 0 }
+
+/** Une seule matière pour tous les traits d'un élément : ils se dessinent d'un coup et s'estompent ensemble. */
+const line = () => {
+  const ink = Material.fromType('PolylineOutline', {
+    color: Color.fromCssColorString('#ffe28a').withAlpha(0), outlineColor: Color.fromCssColorString('#0a1626').withAlpha(0), outlineWidth: 1.2,
+  })
+  // Chaque trait veut détruire sa matière en partant : partagée, elle le serait deux fois. Sans image, elle n'a rien à libérer.
+  ink.destroy = () => undefined
+  return ink
+}
+const fade = (material, alpha) => {
+  material.uniforms.color.alpha = alpha * 0.92
+  material.uniforms.outlineColor.alpha = alpha * 0.55
+}
+// Objets de calcul réutilisés à chaque image, pour ne pas solliciter le ramasse-miettes.
+const spot = new Cartographic()
+const local = { o: new Cartesian3(), d: new Cartesian3(), p: new Cartesian3(), v: new Cartesian3(), w: new Cartesian3() }
+const spin = new Matrix4()
+const pixel = new Cartesian2()
 const tickStep = (h) => [10, 50, 100, 500, 1000].find((s) => h / s <= 10) ?? 1000
 const degrees = (carto) => [CMath.toDegrees(carto.longitude), CMath.toDegrees(carto.latitude)]
 
 export class Compare {
+  /** Éléments demandés, posés ou en chargement. Ceux qui s'en vont n'y sont déjà plus. */
   items = []
-  /** Altitudes comptées depuis la mer ; sinon, chaque relief est posé au sol par son point le plus bas. */
-  fromSea = true
   onChange = () => {}
   onDrop = () => {}
-  #serial = 0
-  #anchor = null
+  /** Éléments qui rentrent sous terre. */
+  #leaving = []
+  /** Éléments retirés, gardés prêts à ressortir ; le plus ancien d'abord. */
+  #asleep = []
+  /** Tout ce qui se voit, puis la même chose du plus grand au plus petit. */
+  #all = []
+  #ranked = []
+  #fromSea = true
+  #anchors = {}
   #held = null
-  #rulers
+  #release = () => {}
+  #queue = Promise.resolve()
+  #turn = 0
+  #timer = 0
+  /** Élément à montrer et disparition à vérifier, une fois les clics terminés. */
+  #due = null
+  #lost = false
+  #boxes = []
+  #sight = new Ray()
   #light = matchMedia('(pointer: coarse)').matches || (navigator.deviceMemory ?? 8) < 4
 
   constructor(scene, rig, surface, root, bird) {
     Object.assign(this, { scene, rig, surface, root, bird })
-    this.#rulers = scene.primitives.add(new PolylineCollection())
     this.#drag()
+  }
+
+  /** Altitudes comptées depuis la mer ; sinon, chaque relief est posé au sol par son point le plus bas. */
+  get fromSea() {
+    return this.#fromSea
+  }
+
+  set fromSea(on) {
+    this.#fromSea = on
+    this.#changed()
+  }
+
+  #changed() {
+    this.#all = [...this.items, ...this.#leaving]
+    this.#ranked = [...this.#all].sort((a, b) => this.value(b) - this.value(a))
+    this.onChange()
   }
 
   // --- Ajouter, retirer, ranger ---------------------------------------------
 
+  find(entry) {
+    const key = keyOf(entry)
+    return this.items.find((i) => i.key === key)
+  }
+
   async add(entry) {
-    const same = this.items.find((i) => i.name === entry.name && i.type === entry.type)
-    if (same) {
-      this.show([same])
-      return
-    }
+    if (this.find(entry)) return
     if (this.items.length >= MAX_PIECES) throw new Error('plein')
-    const item = { ...entry, id: ++this.#serial, low: 0, grow: 0, lon: 0, lat: 0, ready: false }
+    const item = this.#recall(keyOf(entry)) ?? this.#create(entry)
+    item.out = false
     this.items.push(item)
+    this.root.append(item.node)
+    this.#settle(item)
+    this.#due = item
+    this.#soon()
+    this.#changed()
+    item.loading ??= this.#load(item)
+    try {
+      await item.loading
+    } catch (error) {
+      // Retiré entre-temps : son échec n'intéresse plus personne.
+      const wanted = this.items.includes(item)
+      this.#destroy(item)
+      if (wanted) throw error
+    }
+  }
+
+  #create(entry) {
     const node = document.createElement('div')
     node.className = 'measure'
     node.hidden = true
     node.append(document.createElement('b'), document.createElement('small'))
-    node.firstChild.textContent = item.name
-    this.root.append(node)
-    item.node = node
-    this.#settle(item)
-    this.onChange()
-    this.show(this.#family(item))
-    try {
-      const { type, name, lon, lat, radius, id, keep } = entry
-      const built = await piecePool().run('piece', { type, name, lon, lat, radius, id, keep, light: this.#light })
-      if (!this.items.includes(item)) return
-      const { glb, radius: reach = item.radius, lon: homeLon, lat: homeLat, ...rest } = built
-      Object.assign(item, rest, { radius: type === 'landmark' ? item.radius : reach, reach })
-      item.height ||= type === 'country' ? 0 : built.high
-      const { model, shader } = await solid(glb, Matrix4.IDENTITY, 0)
-      if (!this.items.includes(item)) {
-        model.destroy()
-        return
-      }
-      Object.assign(item, { model, shader })
-      this.#place(item)
-      this.scene.primitives.add(model)
-      if (type === 'country') this.#outline(item)
-      model.readyEvent.addEventListener(() => (item.ready = true))
-      this.onChange()
-    } catch (error) {
-      this.remove(item)
-      throw error
-    }
+    node.firstChild.textContent = entry.name
+    const half = 12 + Math.max(entry.name.length * 5.4, 44)
+    return { ...entry, entry, key: keyOf(entry), node, half, low: 0, grow: 0, rise: 0, lon: 0, lat: 0, ready: false, shown: false }
   }
 
+  /** Reprend un élément qui s'en va, ou qui attendait en réserve. */
+  #recall(key) {
+    for (const list of [this.#leaving, this.#asleep]) {
+      const i = list.findIndex((k) => k.key === key)
+      if (i >= 0) return list.splice(i, 1)[0]
+    }
+    return null
+  }
+
+  async #load(item) {
+    const { type, name, lon, lat, radius, id, keep } = item.entry
+    item.built ??= piecePool().run('piece', { type, name, lon, lat, radius, id, keep, light: this.#light })
+    const { glb, radius: reach = item.radius, lon: homeLon, lat: homeLat, ...rest } = await item.built
+    Object.assign(item, rest, { radius: type === 'landmark' ? item.radius : reach, reach })
+    item.height ||= type === 'country' ? 0 : item.high
+    // Un seul solide à la fois part vers la carte graphique : deux ajouts rapprochés ne tombent pas sur la même image.
+    const turn = this.#queue.then(() => this.#raise(item, glb))
+    this.#queue = turn.catch(() => {})
+    await turn
+    if (this.items.includes(item)) this.#changed()
+  }
+
+  async #raise(item, glb) {
+    if (item.out || item.gone) {
+      // Plus demandé : le morceau construit reste en mémoire, la suite attendra un nouveau clic.
+      item.loading = null
+      return
+    }
+    const { model, shader } = await solid(glb, Matrix4.IDENTITY, 0)
+    if (item.gone) {
+      model.destroy()
+      return
+    }
+    // Ces solides ne reflètent pas le ciel : inutile de le recalculer à chaque déplacement.
+    if (model.environmentMapManager) model.environmentMapManager.enabled = false
+    Object.assign(item, { model, shader, built: null })
+    item.base = this.#base(item)
+    this.#pose(item)
+    if (item.type === 'country') this.#outline(item)
+    this.scene.primitives.add(model)
+    await new Promise((done, fail) => {
+      item.free = done
+      model.readyEvent.addEventListener(() => {
+        item.ready = true
+        model.show = false
+        done()
+      })
+      model.errorEvent.addEventListener(fail)
+    })
+  }
+
+  /** Fait rentrer l'élément sous terre. Il quitte la comparaison tout de suite, et l'écran peu après. */
   remove(item) {
     const i = this.items.indexOf(item)
     if (i < 0) return
+    const seen = this.#onScreen(item)
     this.items.splice(i, 1)
-    item.node.remove()
-    if (item.model) this.scene.primitives.remove(item.model)
-    if (item.border) this.scene.primitives.remove(item.border)
-    for (const l of item.lines ?? []) this.#rulers.remove(l)
-    if (!this.items.length) this.#anchor = null
-    this.onChange()
+    item.out = true
+    item.goal = null
+    if (this.#held?.item === item) this.#release({ pointerId: this.#held.id })
+    if (item.grow > 0) this.#leaving.push(item)
+    else this.#sleep(item)
+    if (this.#due === item) this.#due = this.items.findLast((k) => !k.ready) ?? null
+    this.#arrange(item.type, true)
+    if (seen) {
+      this.#lost = true
+      this.#soon()
+    }
+    this.#changed()
   }
 
   clear() {
     for (const item of [...this.items]) this.remove(item)
   }
 
-  /** Un relief posé couvre le sol : rien ne doit se dessiner au travers. */
-  get covers() {
-    return this.items.some((i) => i.type === 'relief' && i.ready)
+  /** Met l'élément en réserve, invisible, et libère les plus anciens. */
+  #sleep(item) {
+    Object.assign(item, { grow: 0, rise: 0, shown: false, goal: null, moved: false })
+    for (const part of [item.model, item.border, item.ruler]) if (part) part.show = false
+    item.node.hidden = true
+    item.node.remove()
+    this.#asleep.push(item)
+    while (this.#asleep.length > (this.#light ? 3 : 6)) this.#destroy(this.#asleep[0])
   }
 
-  /** Trois rangées : les monuments devant, les montagnes derrière, les pays au-dessus. */
-  #family(item) {
-    return this.items.filter((i) => i.type === item.type)
+  #destroy(item) {
+    if (item.gone) return
+    item.gone = true
+    for (const list of [this.items, this.#leaving, this.#asleep]) {
+      const i = list.indexOf(item)
+      if (i >= 0) list.splice(i, 1)
+    }
+    item.node.remove()
+    for (const part of [item.model, item.border, item.ruler]) if (part) this.scene.primitives.remove(part)
+    item.free?.()
+    if (this.#all.includes(item)) this.#changed()
+  }
+
+  /** Un relief posé couvre le sol : rien ne doit se dessiner au travers. */
+  get covers() {
+    return this.#all.some((i) => i.type === 'relief' && i.shown)
   }
 
   #here() {
@@ -117,63 +238,160 @@ export class Compare {
     return { lon, lat, heading: view.heading, range: view.range }
   }
 
+  /** Choisit où poser un nouvel élément : près des autres, là où l'on était, ou là où l'on est maintenant. */
   #settle(item) {
     const here = this.#here()
     const land = item.type !== 'country'
-    const kept = this.items.filter((i) => i !== item && (i.type === 'country') !== land)
-    if (!this.#anchor || !kept.length) {
-      this.#anchor = land && here.range > FAR ? PARIS : here
-    } else {
+    const side = land ? 'land' : 'country'
+    const row = this.items.filter((i) => (i.type !== 'country') === land)
+    const others = row.filter((i) => i !== item)
+    const anchor = this.#anchors[side]
+    let stay = Boolean(anchor)
+    if (land && here.range > FAR) stay &&= others.length > 0
+    else if (anchor) {
       // Le visiteur est parti ailleurs depuis : toute la rangée le rejoint.
-      const size = Math.max(...kept.map((i) => i.radius), item.radius)
-      const away = Math.min(...kept.map((i) => distance(i.lon, i.lat, here.lon, here.lat)))
-      if (here.range < FAR && away > size * 8 + here.range * 2) {
-        this.#anchor = here
-        for (const type of ['relief', 'landmark', 'country']) this.#arrange(type)
-      }
+      const size = Math.max(...row.map((i) => i.radius))
+      const away = Math.min(...[anchor, ...Object.values(anchor.at), ...others].map((p) => distance(p.lon, p.lat, here.lon, here.lat)))
+      stay = away < (others.length ? size * 8 + here.range * 2 : size * 1.5 + here.range * 0.5)
     }
-    this.#arrange(item.type)
+    if (stay) return this.#arrange(item.type)
+    this.#anchors[side] = { ...(land && here.range > FAR ? PARIS : here), at: {} }
+    for (const type of land ? ['relief', 'landmark'] : ['country']) this.#arrange(type)
   }
 
-  #arrange(type) {
-    const row = this.items.filter((i) => i.type === type)
-    if (!row.length) return
-    const anchor = type === 'landmark' ? this.#clearing(row) : type === 'country' ? { ...this.#anchor, heading: 0 } : this.#anchor
-    lineUp(row, anchor, { centred: type === 'country', back: type === 'relief' ? 1500 : 0 }).forEach(([lon, lat], i) => {
-      row[i].goal = { lon, lat }
-      if (!row[i].model) Object.assign(row[i], { lon, lat })
+  /** Aligne une rangée. `close` : on ne fait que combler un vide, sans toucher à ce que le visiteur a placé lui-même. */
+  #arrange(type, close = false) {
+    const row = this.items.filter((i) => i.type === type && !(close && i.moved))
+    const base = this.#anchors[type === 'country' ? 'country' : 'land']
+    if (!row.length || !base) return
+    const anchor = type === 'landmark' ? this.#clearing(row, base) : type === 'country' ? { ...base, heading: 0 } : base
+    const spots = lineUp(row, anchor, { centred: type === 'country', back: type === 'relief' ? 1500 : 0 })
+    const [midLon, midLat] = spots[spots.length >> 1]
+    base.at[type] = { lon: midLon, lat: midLat }
+    spots.forEach(([lon, lat], i) => {
+      const item = row[i]
+      item.moved = false
+      const far = type !== 'country' && distance(item.lon, item.lat, lon, lat) > Math.max(50000, item.radius * 12)
+      if (item.grow && !far) {
+        item.goal = { lon, lat }
+        return
+      }
+      // Pas encore sorti, ou trop loin pour glisser jusque-là : il sort de terre à sa nouvelle place.
+      Object.assign(item, { lon, lat, goal: null, grow: 0, rise: 0 })
+      if (!item.model) return
+      item.base = this.#base(item)
+      this.#pose(item)
     })
   }
 
   /** Cherche tout près un terrain dégagé et plat : un monument n'a rien à faire au milieu d'un immeuble. */
-  #clearing(row) {
+  #clearing(row, anchor) {
+    // Une rangée plus courte tient forcément là où la précédente tenait.
+    const wide = row.reduce((sum, i) => sum + i.radius, 0)
+    if (anchor.clear && wide <= anchor.clear.wide) return anchor.clear.spot
     const { city } = this.surface
-    let best = this.#anchor
+    let best = anchor
     let least = Infinity
+    const began = performance.now()
     for (let i = 0; i < 90; i++) {
-      const [lon, lat] = travel(this.#anchor.lon, this.#anchor.lat, i * 2.4, 75 * Math.sqrt(i))
-      const spot = { ...this.#anchor, lon, lat }
-      let cost = 75 * Math.sqrt(i) * 0.02
-      lineUp(row, spot).forEach(([x, y], k) => {
-        const heights = []
-        for (let j = 0; j < 9; j++) {
-          const at = travel(x, y, j * 0.785, j === 8 ? 0 : row[k].radius * 0.8)
+      const reach = 75 * Math.sqrt(i)
+      let cost = reach * 0.02
+      // Plus loin, rien ne peut être meilleur ; et la recherche ne doit jamais retenir une image.
+      if (cost >= least || performance.now() - began > 6) break
+      const [lon, lat] = travel(anchor.lon, anchor.lat, i * 2.4, reach)
+      const place = { ...anchor, lon, lat }
+      const spots = lineUp(row, place)
+      for (let k = 0; k < spots.length && cost < least; k++) {
+        const { radius } = row[k]
+        let [low, high] = [Infinity, -Infinity]
+        for (let j = 0; j < 9 && cost < least; j++) {
+          const at = travel(...spots[k], j * 0.785, j === 8 ? 0 : radius * 0.8)
           if (city?.enabled && city.roofAt(...at) > 0) cost += 8
-          heights.push(this.surface.heightAt(Cartographic.fromDegrees(...at)))
+          const h = this.surface.heightAt(Cartographic.fromDegrees(...at, 0, spot))
+          low = Math.min(low, h)
+          high = Math.max(high, h)
         }
-        cost += (Math.max(...heights) - Math.min(...heights)) / Math.max(8, row[k].radius * 0.1)
-      })
-      if (cost < least) [least, best] = [cost, spot]
+        cost += (high - low) / Math.max(8, radius * 0.1)
+      }
+      if (cost < least) [least, best] = [cost, place]
     }
+    anchor.clear = { spot: best, wide }
     return best
   }
 
   /** Fait venir toute la comparaison là où l'on se trouve. */
   bring() {
     const here = this.#here()
-    this.#anchor = here.range > FAR && this.items.some((i) => i.type !== 'country') ? PARIS : here
-    for (const type of ['relief', 'landmark', 'country']) this.#arrange(type)
+    this.#anchors = { land: { ...(here.range > FAR ? PARIS : here), at: {} }, country: { ...here, at: {} } }
+    for (const type of TYPES) this.#arrange(type)
     this.show()
+  }
+
+  // --- Caméra -----------------------------------------------------------------
+
+  /** Attend la fin d'une série de clics, puis fait au plus un voyage, et seulement s'il est utile. */
+  #soon() {
+    clearTimeout(this.#timer)
+    this.#timer = setTimeout(() => {
+      const due = this.#due
+      if (this.bird.active) return this.#forget()
+      if (due) {
+        const group = this.items.filter((i) => i.type === due.type)
+        const place = this.#view(group)
+        this.#forget()
+        if (this.rig.flying || !this.#suits(group, place)) this.rig.flyTo(place, { circle: false })
+      } else if (this.#lost && this.rig.flying) this.#soon()
+      else {
+        const empty = this.#lost && !this.items.some((i) => this.#onScreen(i))
+        this.#forget()
+        if (empty) this.show()
+      }
+    }, PATIENCE)
+  }
+
+  #forget() {
+    clearTimeout(this.#timer)
+    this.#due = null
+    this.#lost = false
+  }
+
+  /** Points de l'écran où tombent les flancs et le sommet de l'élément, une fois en place. */
+  #marks(item) {
+    const { camera } = this.scene
+    const { lon, lat } = item.goal ?? item
+    const country = item.type === 'country'
+    const ground = item.base ?? (item.type === 'landmark' ? this.surface.heightAt(Cartographic.fromDegrees(lon, lat, 0, spot)) : 0)
+    const foot = Cartesian3.fromDegrees(lon, lat, ground + (country ? 0 : item.height - this.#tall(item)))
+    const ends = country
+      ? [[camera.rightWC, 0.8], [camera.rightWC, -0.8], [camera.upWC, 0.8], [camera.upWC, -0.8]]
+      : [[camera.rightWC, 0.9], [camera.rightWC, -0.9]]
+    const points = ends.map(([axis, k]) => Cartesian3.add(foot, Cartesian3.multiplyByScalar(axis, k * item.radius, new Cartesian3()), new Cartesian3()))
+    if (!country) points.push(Cartesian3.fromDegrees(lon, lat, ground + item.height))
+    const eye = camera.positionWC
+    return {
+      away: Cartesian3.distance(eye, foot),
+      points: points.map((p) => {
+        // De l'autre côté de la Terre, un point se projette quand même à l'écran : on l'écarte.
+        const behind = country && Cartesian3.dot(p, Cartesian3.subtract(eye, p, local.v)) <= 0
+        return (!behind && SceneTransforms.worldToWindowCoordinates(this.scene, p, new Cartesian2())) || null
+      }),
+    }
+  }
+
+  #onScreen(item) {
+    const { canvas } = this.scene
+    const { away, points } = this.#marks(item)
+    const box = { left: 0, right: canvas.clientWidth, top: 0, bottom: canvas.clientHeight }
+    return away < item.radius * 1.5 || points.some((p) => framed([p], box))
+  }
+
+  /** La vue actuelle montre-t-elle déjà tout ce groupe, à une taille convenable ? */
+  #suits(group, place) {
+    const { canvas, camera } = this.scene
+    const wide = canvas.clientWidth
+    const box = { left: wide * (1 - this.#free) + 8, right: wide - 8, top: 50, bottom: canvas.clientHeight - 60 }
+    const away = Cartesian3.distance(camera.positionWC, Cartesian3.fromDegrees(place.lon, place.lat))
+    return away > place.range * 0.4 && away < place.range * 1.7 && group.every((i) => framed(this.#marks(i).points, box))
   }
 
   /** Part de la largeur que le panneau ouvert laisse libre. */
@@ -187,12 +405,17 @@ export class Compare {
     const land = this.items.filter((i) => i.type !== 'country')
     const group = items?.length ? items : land.length ? land : this.items
     if (!group.length) return
-    const at = group.map((i) => ({ ...(i.goal ?? { lon: i.lon, lat: i.lat }), radius: i.radius, height: this.#tall(i) }))
-    if (group[0].type === 'country') this.#frameCap(at)
-    else this.#frameRow(at, group.every((i) => i.type === 'landmark'))
+    this.#forget()
+    this.rig.flyTo(this.#view(group), { circle: false })
   }
 
-  #frameCap(discs) {
+  /** Vue d'où un groupe se voit en entier. */
+  #view(group) {
+    const at = group.map((i) => ({ ...(i.goal ?? { lon: i.lon, lat: i.lat }), radius: i.radius, height: this.#tall(i) }))
+    return group[0].type === 'country' ? this.#capView(at) : this.#rowView(at, group.every((i) => i.type === 'landmark'))
+  }
+
+  #capView(discs) {
     const { canvas, camera } = this.scene
     const cap = capOf(discs)
     const [w, h] = [canvas.clientWidth, canvas.clientHeight]
@@ -203,11 +426,11 @@ export class Compare {
     const range = Math.min(24000000, 6371000 * ((Math.sin(a) * 1.08) / open - (1 - Math.cos(a))))
     const shift = Math.min(0.6, (range * half * (w / Math.max(w, h)) * (1 - this.#free)) / 6371000)
     const [lon, lat] = travel(cap.lon, cap.lat, -Math.PI / 2, shift * 6371000)
-    this.rig.flyTo({ lon, lat, heading: 0, pitch: -89, range, bare: true }, { circle: false })
+    return { lon, lat, heading: 0, pitch: -89, range, bare: true }
   }
 
-  #frameRow(at, small) {
-    const { heading } = this.#anchor
+  #rowView(at, small) {
+    const { heading } = this.#anchors.land
     const { canvas, camera } = this.scene
     const spread = at.map((p) => {
       const dx = (((p.lon - at[0].lon + 540) % 360) - 180) * 111320 * Math.cos(at[0].lat * RAD)
@@ -226,10 +449,10 @@ export class Compare {
     const x = (left + right) / 2 - (across * (1 - this.#free)) / 2
     const east = x * Math.cos(heading) + y * Math.sin(heading)
     const north = -x * Math.sin(heading) + y * Math.cos(heading)
-    this.rig.flyTo({
+    return {
       lon: at[0].lon + east / (111320 * Math.cos(at[0].lat * RAD)), lat: at[0].lat + north / 110950, rise: height * 0.36, bare: true,
       heading: CMath.toDegrees(heading), pitch: small ? -9 : -15, range: Math.max(260, range),
-    }, { circle: false })
+    }
   }
 
   // --- Mesures ----------------------------------------------------------------
@@ -250,46 +473,50 @@ export class Compare {
 
   // --- Position ---------------------------------------------------------------
 
+  /** Altitude où poser l'élément, d'après le sol affiché et ce qui se trouve dessous. */
   #base(item) {
-    const carto = Cartographic.fromDegrees(item.lon, item.lat)
     const offset = this.surface.offset(item.lon, item.lat)
     if (item.type === 'country') {
       // Un petit pays glissé sur un grand se pose dessus au lieu de disparaître dessous.
-      const under = this.items.filter((i) => i.type === 'country' && i.ready && i.area > item.area && distance(i.lon, i.lat, item.lon, item.lat) < i.radius + item.radius)
-      return offset + Math.max(0, ...under.map((i) => i.base + i.top))
+      let under = 0
+      for (const i of this.#all) {
+        if (i === item || i.type !== 'country' || !i.ready || i.area <= item.area) continue
+        if (distance(i.lon, i.lat, item.lon, item.lat) < i.radius + item.radius) under = Math.max(under, i.base + i.top * i.rise)
+      }
+      return offset + under
     }
     // Au bord de la mer, l'eau du morceau se confondrait avec celle du globe : on le pose quelques mètres plus haut.
-    if (item.type === 'relief' && this.fromSea) return offset + (item.low < 1 ? 4 + item.radius * 0.0004 : 0)
+    if (item.type === 'relief' && this.#fromSea) return offset + (item.low < 1 ? 4 + item.radius * 0.0004 : 0)
+    const carto = Cartographic.fromDegrees(item.lon, item.lat, 0, spot)
     const ground = this.surface.heightAt(carto)
     if (item.type === 'relief') return ground - item.low
     return Math.max(ground, this.topAt(carto, item) ?? 0)
   }
 
-  #place(item) {
-    const base = this.#base(item)
-    item.base = base
-    item.frame = Transforms.eastNorthUpToFixedFrame(Cartesian3.fromDegrees(item.lon, item.lat, base), undefined, item.frame)
+  #pose(item) {
+    item.frame = Transforms.eastNorthUpToFixedFrame(Cartesian3.fromDegrees(item.lon, item.lat, item.base, undefined, local.p), undefined, item.frame)
     item.inverse = Matrix4.inverseTransformation(item.frame, item.inverse ?? new Matrix4())
-    if (item.model) item.model.modelMatrix = item.frame
-    if (item.border) item.border.modelMatrix = item.frame
+    local.p.x = local.p.y = 0
+    local.p.z = -(1 - item.rise) * sink[item.type](item.radius)
+    item.place = Matrix4.multiplyByTranslation(item.frame, local.p, item.place ?? new Matrix4())
+    item.model.modelMatrix = item.place
+    if (item.border) item.border.modelMatrix = item.place
   }
 
   #outline(item) {
-    item.border = this.scene.primitives.add(new PolylineCollection({ modelMatrix: item.frame }))
-    for (const flat of item.outline) {
-      if (flat.length < 12) continue
-      const points = Cartesian3.unpackArray(flat)
-      item.border.add({ positions: points, loop: true, width: 3, material: line(0.95) })
-    }
+    item.ink = line()
+    item.border = this.scene.primitives.add(new PolylineCollection({ modelMatrix: item.place, show: false }))
+    for (const flat of item.outline) if (flat.length >= 12) item.border.add({ positions: Cartesian3.unpackArray(flat), loop: true, width: 3, material: item.ink })
   }
 
   /** Altitude du dessus d'un relief ou d'un monument à cet endroit, ou null. */
   topAt(carto, except) {
     let top = null
-    for (const item of this.items) {
-      if (item === except || !item.ready || item.type === 'country') continue
-      const h = this.#over(item, Matrix4.multiplyByPoint(item.inverse, Cartesian3.fromRadians(carto.longitude, carto.latitude, item.base), new Cartesian3()))
-      if (h !== null) top = Math.max(top ?? 0, item.base + h)
+    for (const item of this.#all) {
+      if (item === except || item.rise < 0.02 || item.type === 'country') continue
+      const p = Cartesian3.fromRadians(carto.longitude, carto.latitude, item.base, undefined, local.p)
+      const h = this.#over(item, Matrix4.multiplyByPoint(item.inverse, p, p))
+      if (h !== null) top = Math.max(top ?? 0, item.base + h * item.rise)
     }
     return top
   }
@@ -304,8 +531,8 @@ export class Compare {
   /** Premier point d'un relief posé touché par ce rayon. */
   pick(ray, steps = 150) {
     let best = null
-    for (const item of this.items) {
-      if (item.type !== 'relief' || !item.ready) continue
+    for (const item of this.#all) {
+      if (item.type !== 'relief' || item.rise < 0.02) continue
       const t = this.#march(item, ray, steps)
       if (t !== null && (best === null || t < best)) best = t
     }
@@ -313,8 +540,12 @@ export class Compare {
   }
 
   #march(item, ray, steps) {
-    const o = Matrix4.multiplyByPoint(item.inverse, ray.origin, new Cartesian3())
-    const d = Matrix4.multiplyByPointAsVector(item.inverse, ray.direction, new Cartesian3())
+    const { o, d } = local
+    Matrix4.multiplyByPoint(item.inverse, ray.origin, o)
+    Matrix4.multiplyByPointAsVector(item.inverse, ray.direction, d)
+    // Hauteur affichée en ce moment : un élément qui sort de terre n'arrête le regard que là où il est déjà.
+    const { rise } = item
+    const high = item.high * rise
     // Tronçon du rayon dans le cylindre qui contient le morceau.
     const a = d.x * d.x + d.y * d.y
     const b = o.x * d.x + o.y * d.y
@@ -327,15 +558,15 @@ export class Compare {
       to = (-b + Math.sqrt(q)) / a
     } else if (c > 0) return null
     if (Math.abs(d.z) > 1e-9) {
-      const [p, q] = [(item.high + 1 - o.z) / d.z, -o.z / d.z]
+      const [p, q] = [(high + 1 - o.z) / d.z, -o.z / d.z]
       from = Math.max(from, Math.min(p, q))
       to = Math.min(to, Math.max(p, q))
-    } else if (o.z > item.high || o.z < 0) return null
+    } else if (o.z > high || o.z < 0) return null
     if (!(to > from)) return null
     const below = (t) => {
       const x = o.x + d.x * t
       const y = o.y + d.y * t
-      return (o.z + d.z * t) - ((reliefHeight(item, x, y) ?? 0) - (x * x + y * y) / 12742000) <= 0
+      return (o.z + d.z * t) - ((reliefHeight(item, x, y) ?? 0) * rise - (x * x + y * y) / 12742000) <= 0
     }
     let last = from
     for (let i = 0; i <= steps; i++) {
@@ -357,14 +588,18 @@ export class Compare {
 
   /** Un élément posé cache-t-il ce point ? */
   hides(eye, point) {
-    for (const item of this.items) {
-      if (item.type !== 'country' || !item.ready || !item.shown) continue
-      const p = Matrix4.multiplyByPoint(item.inverse, point, new Cartesian3())
+    let relief = false
+    for (const item of this.#all) {
+      if (!item.shown) continue
+      if (item.type === 'relief') relief = true
+      if (item.type !== 'country' || item.rise < 0.5) continue
+      const p = Matrix4.multiplyByPoint(item.inverse, point, local.p)
       if (p.z > -6371000 && this.#inside(item, p)) return true
     }
-    if (!this.items.some((i) => i.type === 'relief' && i.ready)) return false
-    const ray = new Ray(eye, Cartesian3.subtract(point, eye, new Cartesian3()))
-    const hit = this.pick(ray, 40)
+    if (!relief) return false
+    Cartesian3.clone(eye, this.#sight.origin)
+    Cartesian3.normalize(Cartesian3.subtract(point, eye, local.v), this.#sight.direction)
+    const hit = this.pick(this.#sight, 40)
     return Boolean(hit) && Cartesian3.distance(eye, hit) < Cartesian3.distance(eye, point) * 0.985
   }
 
@@ -428,7 +663,7 @@ export class Compare {
     const { canvas, screenSpaceCameraController: controls } = this.scene
     const fingers = new Set()
     const glide = controls.inertiaSpin
-    const release = (e) => {
+    const release = this.#release = (e) => {
       fingers.delete(e.pointerId)
       if (this.#held?.id !== e.pointerId) return
       const { item, moved } = this.#held
@@ -445,10 +680,12 @@ export class Compare {
       if (fingers.size > 1 && this.#held) release({ pointerId: this.#held.id })
       if (e.button !== 0 || e.ctrlKey || fingers.size > 1) return
       const hit = this.#under(e.offsetX, e.offsetY)
-      if (!hit) return
+      // Le visiteur reprend la main : plus question de déplacer la vue à sa place.
+      if (!hit) return this.#forget()
       canvas.setPointerCapture(e.pointerId)
       controls.enableInputs = false
       hit.item.goal = null
+      this.#forget()
       this.#held = { ...hit, id: e.pointerId, moved: false, x: e.clientX, y: e.clientY, lon: hit.item.lon, lat: hit.item.lat }
       document.body.classList.add('carrying')
     })
@@ -475,9 +712,8 @@ export class Compare {
       const centre = Matrix3.multiplyByVector(turn, Cartesian3.fromDegrees(held.lon, held.lat), new Cartesian3())
       const g = Cartographic.fromCartesian(centre)
       if (!g || Math.abs(g.latitude) > 1.5) return
-      held.moved = true;
+      held.moved = held.item.moved = true;
       [held.item.lon, held.item.lat] = degrees(g)
-      this.#place(held.item)
     })
     for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) canvas.addEventListener(type, release)
   }
@@ -485,98 +721,143 @@ export class Compare {
   // --- À chaque image ----------------------------------------------------------
 
   update(dt) {
-    if (!this.items.length) return
+    const all = this.#all
+    if (!all.length) return
     const { camera, context } = this.scene
     const sun = context.uniformState.sunDirectionWC
-    for (const item of this.items) {
-      if (!item.model) continue
+    const calm = this.rig.calm ? 100 : 1
+    // Tant que rien ne bouge, le sol n'est vérifié que sous un élément par image.
+    const busy = Boolean(this.#held) || all.some((i) => i.goal || (i.model && i.grow !== (i.out ? 0 : 1)))
+    this.#turn++
+    let gone = false
+    for (let k = 0; k < all.length; k++) {
+      const item = all[k]
+      if (!item.ready) continue
+      let moved = this.#held?.item === item
       if (item.goal) {
+        moved = true
         const t = 1 - Math.exp(-dt * 5)
         const dLon = ((item.goal.lon - item.lon + 540) % 360) - 180
         item.lon += dLon * t
         item.lat += (item.goal.lat - item.lat) * t
         if (distance(item.lon, item.lat, item.goal.lon, item.goal.lat) < Math.max(0.2, item.radius * 1e-5)) {
-          Object.assign(item, item.goal)
+          item.lon = item.goal.lon
+          item.lat = item.goal.lat
           item.goal = null
         }
-        this.#place(item)
-      } else if (Math.abs(this.#base(item) - item.base) > 0.5) this.#place(item)
-      if (item.ready && item.grow < 1) {
-        item.grow = Math.min(1, item.grow + dt / 1.3)
-        item.shader.setUniform('u_grow', smoothstep(0, 1, item.grow))
       }
-      item.shader.setUniform('u_sun', localSun(item.frame, sun, (item.sun ??= new Cartesian3())))
-      // Un pays flotte au-dessus du relief : en dessous, il boucherait le ciel.
-      item.shown = item.type !== 'country' || camera.positionCartographic.height > (item.base + item.top) * 2
+      // Un pays flotte au-dessus du relief : quand on descend, il se replie avant de boucher le ciel.
+      const up = item.type !== 'country' || camera.positionCartographic.height > (item.base + item.top) * 2
+      const grow = growth(item.grow, up && !item.out, dt * calm)
+      if (grow !== item.grow) {
+        item.grow = grow
+        item.rise = smoothstep(0, 1, grow)
+        item.shader.setUniform('u_grow', item.rise)
+        moved = true
+      }
+      if (item.out && !grow) {
+        gone = true
+        continue
+      }
+      if (moved || busy || k === this.#turn % all.length) item.ground = this.#base(item)
+      // Le relief se précise, ou le voisin du dessous s'en va : l'élément suit sans sauter.
+      const gap = (item.ground ?? item.base) - item.base
+      if (Math.abs(gap) > 0.02) {
+        item.base += item.rise < 0.05 ? gap : gap * (1 - Math.exp(-dt * 12))
+        moved = true
+      }
+      if (moved) this.#pose(item)
+      item.shown = item.rise > 0 && (item.type !== 'country' || camera.positionCartographic.height > (item.base + item.top) * 1.1)
       item.model.show = item.shown
-      if (item.border) item.border.show = item.shown && item.grow === 1
+      if (item.shown) item.shader.setUniform('u_sun', localSun(item.frame, sun, (item.sun ??= new Cartesian3())))
+      if (!item.border) continue
+      const alpha = veil(item.rise)
+      item.border.show = item.shown && alpha > 0.01
+      if (item.border.show) fade(item.ink, alpha)
     }
+    if (!gone) return
+    for (const item of all) {
+      if (!item.out || item.grow) continue
+      this.#leaving.splice(this.#leaving.indexOf(item), 1)
+      this.#sleep(item)
+    }
+    this.#changed()
   }
 
   /** Règles graduées et étiquettes, recalculées selon l'endroit d'où l'on regarde. */
   draw() {
-    const pixel = new Cartesian2()
+    if (!this.#ranked.length) return
     const { camera, canvas } = this.scene
-    const boxes = []
-    for (const item of [...this.items].sort((a, b) => this.value(b) - this.value(a))) {
-      const live = item.ready && item.shown && item.grow === 1 && !this.bird.active
-      const tall = this.#tall(item)
-      if (item.type !== 'country') this.#ruler(item, tall, live)
+    const [wide, tall] = [canvas.clientWidth, canvas.clientHeight]
+    const eye = camera.positionWC
+    const boxes = this.#boxes
+    boxes.length = 0
+    for (const item of this.#ranked) {
+      const alpha = item.shown && !this.bird.active ? veil(item.rise) : 0
+      const live = alpha > 0.01
+      if (item.type !== 'country') this.#rule(item, live, alpha)
       let seen = false
       if (live) {
-        const up = item.type === 'country' ? item.top : item.high
-        const head = Matrix4.multiplyByPoint(item.frame, new Cartesian3(0, 0, up), new Cartesian3())
-        const eye = camera.positionWC
-        const over = Cartesian3.dot(Cartesian3.normalize(head, new Cartesian3()), Cartesian3.normalize(Cartesian3.subtract(eye, head, new Cartesian3()), new Cartesian3()))
-        seen = (item.type !== 'country' || over > 0.05) && Boolean(SceneTransforms.worldToWindowCoordinates(this.scene, head, pixel))
+        local.p.x = local.p.y = 0
+        local.p.z = (item.type === 'country' ? item.top : item.high) * item.rise
+        const head = Matrix4.multiplyByPoint(item.frame, local.p, local.p)
         const far = Cartesian3.distance(eye, head)
-        // De très loin, une montagne n'est plus qu'un point : son étiquette s'efface.
-        seen &&= item.type === 'country' || far < Math.max(40000, item.radius * 60)
+        // De très loin, une montagne n'est plus qu'un point : son étiquette s'efface. Un pays, lui, passe derrière l'horizon.
+        seen = item.type === 'country'
+          ? Cartesian3.dot(Cartesian3.normalize(head, local.v), Cartesian3.subtract(eye, head, local.w)) > 0.05 * far
+          : far < Math.max(40000, item.radius * 60)
+        seen &&= Boolean(SceneTransforms.worldToWindowCoordinates(this.scene, head, pixel))
+        seen &&= pixel.x > 10 && pixel.x < wide - 10 && pixel.y > 40 && pixel.y < tall - 60
       }
-      let y = pixel.y - 10
-      const half = 12 + Math.max(item.name.length * 5.4, 44)
-      if (seen) {
-        seen = pixel.x > 10 && pixel.x < canvas.clientWidth - 10 && pixel.y > 40 && pixel.y < canvas.clientHeight - 60
-        // Deux étiquettes ne se recouvrent jamais : la plus petite monte d'un cran.
-        for (let i = 0; i < 6; i++) {
-          if (!boxes.some((b) => Math.abs(b.x - pixel.x) < b.half + half && Math.abs(b.y - y) < 50)) break
-          y -= 52
-        }
-      }
-      item.node.hidden = !seen
+      if (item.node.hidden === seen) item.node.hidden = !seen
       if (!seen) continue
-      boxes.push({ x: pixel.x, y, half })
+      let y = pixel.y - 10
+      // Deux étiquettes ne se recouvrent jamais : la plus petite monte d'un cran.
+      for (let i = 0; i < 6; i++) {
+        if (!boxes.some((b) => Math.abs(b.x - pixel.x) < b.half + item.half && Math.abs(b.y - y) < 50)) break
+        y -= 52
+      }
+      boxes.push({ x: pixel.x, y, half: item.half })
+      // On n'écrit dans la page que ce qui a changé.
       const text = this.text(item)
-      if (item.node.lastChild.textContent !== text) item.node.lastChild.textContent = text
-      item.node.style.transform = `translate(${pixel.x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, -100%)`
+      const opacity = alpha.toFixed(2)
+      const place = `translate(${pixel.x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, -100%)`
+      if (item.wroteText !== text) item.node.lastChild.textContent = item.wroteText = text
+      if (item.wroteOpacity !== opacity) item.node.style.opacity = item.wroteOpacity = opacity
+      if (item.wrotePlace !== place) item.node.style.transform = item.wrotePlace = place
     }
   }
 
-  #ruler(item, tall, live) {
-    if (!item.lines) {
-      item.lines = []
-      const step = tickStep(item.height)
-      for (let i = 0; i < 2 + Math.floor(item.height / step); i++) item.lines.push(this.#rulers.add({ width: i ? 2.6 : 3.4, material: line(0.9) }))
-      item.step = step
-    }
-    for (const l of item.lines) l.show = live
+  #rule(item, live, alpha) {
+    if (item.ruler) item.ruler.show = live
     if (!live) return
-    // La règle se dresse au bord gauche de l'élément, vu d'où l'on est.
-    const r = Matrix4.multiplyByPointAsVector(item.inverse, this.scene.camera.rightWC, new Cartesian3())
+    const tall = this.#tall(item)
+    const foot = item.height - tall
+    if (item.ruled !== foot) this.#graduate(item, tall, foot)
+    fade(item.mark, alpha)
+    // La règle se dresse au bord gauche de l'élément, vu d'où l'on est : on tourne son repère, sans la redessiner.
+    const r = Matrix4.multiplyByPointAsVector(item.inverse, this.scene.camera.rightWC, local.v)
     const l = Math.hypot(r.x, r.y) || 1
-    const [x, y] = [-r.x / l, -r.y / l]
+    spin[0] = spin[5] = -r.x / l
+    spin[1] = -r.y / l
+    spin[4] = -spin[1]
+    spin[10] = item.rise
+    spin[15] = 1
+    Matrix4.multiply(item.frame, spin, item.ruler.modelMatrix)
+  }
+
+  /** Trace la règle dans un repère où elle se trouve toujours du côté des x positifs. */
+  #graduate(item, tall, foot) {
+    item.ruled = foot
+    item.mark ??= line()
+    item.ruler ??= this.scene.primitives.add(new PolylineCollection())
+    item.ruler.removeAll()
     const side = item.reach ?? item.radius
-    const foot = item.type === 'relief' && !this.fromSea ? item.low : 0
-    const at = (d, z) => Matrix4.multiplyByPoint(item.frame, new Cartesian3(x * d, y * d, z), new Cartesian3())
     const edge = side * 1.05
-    item.lines.forEach((ln, i) => {
-      if (!i) ln.positions = [at(edge, foot), at(edge, foot + tall)]
-      else if (i === 1) ln.positions = [at(edge, foot + tall), at(edge + side * 0.09, foot + tall)]
-      else {
-        const z = (i - 1) * item.step
-        ln.show = z < tall
-        ln.positions = [at(edge, foot + z), at(edge + side * (z % (item.step * 5) ? 0.035 : 0.06), foot + z)]
-      }
-    })
+    const stroke = (x0, z0, x1, z1, width) => item.ruler.add({ positions: [new Cartesian3(x0, 0, z0), new Cartesian3(x1, 0, z1)], width, material: item.mark })
+    stroke(edge, foot, edge, foot + tall, 3.4)
+    stroke(edge, foot + tall, edge + side * 0.09, foot + tall, 2.6)
+    const step = tickStep(tall)
+    for (let z = step; z < tall; z += step) stroke(edge, foot + z, edge + side * (z % (step * 5) ? 0.035 : 0.06), foot + z, 2.6)
   }
 }

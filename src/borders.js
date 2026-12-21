@@ -11,6 +11,7 @@ const LINE = Color.fromCssColorString('#fff1c4')
 const HALO = Color.fromCssColorString('#0a1626')
 const LOW = [450, 1000] // apparition progressive, en mètres au-dessus du sol
 const HIGH = [38000, 60000]
+const FADE = 0.7 // secondes, fondu entre deux tracés
 
 const appearance = () => new PolylineMaterialAppearance({
   translucent: true,
@@ -21,7 +22,8 @@ export class Borders {
   enabled = true
   /** Commune française survolée, quand elle est connue. */
   commune = null
-  #shown = null
+  /** Tracés affichés : le plus récent en tête, les anciens s'effacent. */
+  #shown = []
   #key = ''
   #busy = false
   #since = 0
@@ -32,8 +34,8 @@ export class Borders {
   }
 
   #drop() {
-    if (this.#shown) this.scene.primitives.remove(this.#shown.primitive)
-    this.#shown = null
+    for (const { primitive } of this.#shown) this.scene.primitives.remove(primitive)
+    this.#shown = []
     this.#key = ''
   }
 
@@ -45,24 +47,33 @@ export class Borders {
     try {
       const lines = await waterPool.run('borders', { lon, lat, z, radius: 2 })
       if (!this.enabled) return
+      this.#key = key
       const lift = this.surface.offset(lon, lat) + 5
-      const instances = lines.map((flat) => {
+      const instances = []
+      let spent = performance.now()
+      for (const flat of lines) {
         for (let i = 2; i < flat.length; i += 3) flat[i] += lift
-        return new GeometryInstance({
+        instances.push(new GeometryInstance({
           geometry: new PolylineGeometry({
             positions: Cartesian3.fromDegreesArrayHeights(flat), width: 3.4, arcType: ArcType.NONE,
             vertexFormat: PolylineMaterialAppearance.VERTEX_FORMAT,
           }),
-        })
-      })
-      this.#drop()
-      this.#key = key
-      if (!instances.length) return
+        }))
+        // Autour d'une métropole, il y a des milliers de points : on rend la main avant que l'image ne saute.
+        if (performance.now() - spent < 2) continue
+        await new Promise((r) => requestAnimationFrame(r))
+        spent = performance.now()
+      }
+      if (!this.enabled) return
+      if (!instances.length) {
+        for (const look of this.#shown) look.leaving = true
+        return
+      }
       const [front, behind] = [appearance(), appearance()]
       // Derrière un immeuble ou une colline, le trait reste visible mais s'efface.
       const primitive = new Primitive({ geometryInstances: instances, appearance: front, depthFailAppearance: behind, allowPicking: false })
       this.scene.primitives.add(primitive)
-      this.#shown = { primitive, front, behind }
+      this.#shown.unshift({ primitive, front, behind, fade: 0 })
     } catch {
       // Nouvel essai au prochain passage.
     } finally {
@@ -80,12 +91,22 @@ export class Borders {
 
   update(dt, clearance) {
     const alpha = this.enabled ? smoothstep(...LOW, clearance) * (1 - smoothstep(...HIGH, clearance)) : 0
-    if (this.#shown) {
-      const { primitive, front, behind } = this.#shown
-      primitive.show = alpha > 0.01
+    // L'ancien tracé ne s'efface qu'une fois le nouveau prêt : sinon les limites clignotent.
+    const ready = this.#shown.findIndex((s) => s.primitive.ready)
+    for (const [i, line] of [...this.#shown.entries()]) {
+      const { primitive, front, behind } = line
+      const gone = line.leaving || (ready >= 0 && i > ready)
+      if (primitive.ready) line.fade = Math.min(1, Math.max(0, line.fade + (gone ? -dt : dt) / FADE))
+      if (gone && line.fade === 0) {
+        this.scene.primitives.remove(primitive)
+        this.#shown.splice(this.#shown.indexOf(line), 1)
+        continue
+      }
+      // Cesium ne prépare que ce qui est montré : un tracé neuf reste donc « visible » jusqu'à ce qu'il soit prêt.
+      primitive.show = alpha > 0.01 && (line.fade > 0 || !primitive.ready)
       for (const [look, k] of [[front, 0.78], [behind, this.surface.pieces?.covers ? 0 : 0.3]]) {
-        look.material.uniforms.color.alpha = alpha * k
-        look.material.uniforms.outlineColor.alpha = alpha * k * 0.5
+        look.material.uniforms.color.alpha = alpha * k * line.fade
+        look.material.uniforms.outlineColor.alpha = alpha * k * line.fade * 0.5
       }
     }
     this.#since += dt

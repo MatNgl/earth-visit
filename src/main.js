@@ -14,27 +14,6 @@ import { Wind } from './sound.js'
 import { Surface } from './surface.js'
 import { UI } from './ui.js'
 
-const WARMED = 'earth-visit:pret'
-
-/**
- * À la toute première visite, le navigateur compile les programmes graphiques, ce qui fige l'image une
- * demi-seconde à chaque fois. On les déclenche derrière le titre, en passant par les altitudes d'un voyage.
- */
-async function warmUp({ rig, surface, city, stopped }) {
-  const frames = async (done, limit) => {
-    const until = performance.now() + limit
-    while (performance.now() < until && !stopped() && !done()) await new Promise((r) => requestAnimationFrame(r))
-  }
-  const spot = { lat: 45.1925, lon: 5.7255, heading: 10 }
-  for (const [range, pitch, limit] of [[12000, -60, 900], [1900, -11, 1900]]) {
-    if (stopped()) return
-    const view = await rig.viewOf({ ...spot, range, pitch })
-    if (stopped()) return
-    rig.jump(view)
-    await frames(() => surface.settled && (range > 5000 || city.count > 0), limit)
-  }
-}
-
 /** Lit une position partagée dans l'adresse : #latitude,longitude,distance,cap,inclinaison */
 function readLink() {
   const v = location.hash.slice(1).split(',').map(Number)
@@ -73,16 +52,6 @@ function boot() {
   }
   orbit()
   if (readLink()) follow()
-  else if (!localStorage.getItem(WARMED)) {
-    document.body.classList.add('warming')
-    let chosen = false
-    ui.onVisit = () => (chosen = true)
-    warmUp({ rig, surface, city, stopped: () => chosen }).catch(() => {}).then(() => {
-      if (!chosen) orbit()
-      localStorage.setItem(WARMED, '1')
-      document.body.classList.remove('warming')
-    })
-  }
   addEventListener('hashchange', follow)
 
   let last = performance.now()
@@ -90,6 +59,7 @@ function boot() {
   let saved = ''
   let sinceSave = 0
   let pace = 0.016
+  let landed = 0
   scene.preUpdate.addEventListener(() => {
     const now = performance.now()
     const raw = (now - last) / 1000
@@ -100,22 +70,23 @@ function boot() {
     const c = rig.camera.positionCartographic
     ui.clearance = surface.clearance()
     globe.update(dt, c.height, CMath.toDegrees(c.longitude))
-    globe.travelling(rig.flying)
+    globe.travelling(rig.flying, dt)
     photoreal.update(c.height)
     city.update(dt)
     compare.update(dt)
     borders.update(dt, bird.active ? bird.above : ui.clearance)
     wind.update(c.height, bird.active ? bird.speed : 12)
 
-    // Sur une machine lente, on réduit la finesse plutôt que la fluidité.
-    if (raw < 0.4 && document.visibilityState === 'visible') pace = pace * 0.99 + raw * 0.01
-    if (pace > 0.036 && !rig.flying && !document.body.classList.contains('warming')) {
+    // Sur une machine lente, on réduit la finesse plutôt que la fluidité. Un voyage et les chargements de
+    // l'arrivée ne disent rien de la machine : on n'y mesure pas, et on n'y touche pas à la finesse.
+    landed = rig.flying ? 0 : landed + dt
+    if (landed > 3 && raw < 0.4 && document.visibilityState === 'visible') pace = pace * 0.99 + raw * 0.01
+    if (pace > 0.036 && landed > 3) {
       if (!plainGlass()) globe.widget.resolutionScale = Math.max(0.55, globe.widget.resolutionScale * 0.85)
       pace = 0.016
     }
 
     sinceSave += dt
-    if (document.body.classList.contains('warming')) return
     if (sinceSave < 1.5 || bird.active || rig.flying) return
     sinceSave = 0
     if (c.height < 2000000) {

@@ -1,11 +1,12 @@
 // La planète : imagerie satellite, relief, océans, atmosphère, nuages et lumières nocturnes.
 import {
   BlendingState, Cartesian3, CesiumWidget, Color, Credit, DiscardMissingTileImagePolicy, EllipsoidGeometry,
-  EllipsoidSurfaceAppearance, GeometryInstance, ImageryLayer, JulianDate, Material, Matrix3, Matrix4, Primitive,
-  Rectangle, RequestScheduler, UrlTemplateImageryProvider, WebMercatorTilingScheme,
+  EllipsoidSurfaceAppearance, GeometryInstance, ImageryLayer, JulianDate, Material, Matrix3, Matrix4, PixelFormat, Primitive,
+  Rectangle, RequestScheduler, Texture, UrlTemplateImageryProvider, WebMercatorTilingScheme,
 } from 'cesium'
 import { NIGHT_URL, esriUrl, ignUrl, inFrance } from './data/sources.js'
 import { clamp, latToY, lerp, lonToX, smoothstep } from './geo.js'
+import { smoothPrograms } from './gpu.js'
 import { OpenTerrain } from './terrain.js'
 import { groundPool, waterPool, wavePool } from './workers.js'
 
@@ -53,7 +54,7 @@ function makeClouds(scene) {
   const material = new Material({
     translucent: true,
     fabric: {
-      uniforms: { image: 'textures/clouds.webp', strength: 1 },
+      uniforms: { image: Material.DefaultImageId, strength: 1 },
       source: `
         czm_material czm_getMaterial(czm_materialInput m) {
           czm_material o = czm_getDefaultMaterial(m);
@@ -98,9 +99,20 @@ function makeClouds(scene) {
   })
   scene.primitives.add(clouds)
   let spin = 0
+  let loaded = false
+  // Décodée hors du fil principal : confiée telle quelle à Cesium, cette image arrête tout pendant 140 ms.
+  fetch('textures/clouds.webp')
+    .then((r) => r.blob())
+    .then((blob) => createImageBitmap(blob, { imageOrientation: 'flipY' }))
+    .then((source) => {
+      material.uniforms.image = new Texture({ context: scene.context, source, pixelFormat: PixelFormat.RED, flipY: false })
+      source.close()
+      loaded = true
+    })
+    .catch(() => {}) // sans nuages, la planète reste visible
   return (dt, height) => {
     const strength = smoothstep(350000, 3500000, height) * 0.92
-    clouds.show = strength > 0.005
+    clouds.show = loaded && strength > 0.005
     material.uniforms.strength = strength
     spin += dt * 0.0012
     Matrix4.fromRotationTranslation(Matrix3.fromRotationZ(spin), Cartesian3.ZERO, clouds.modelMatrix)
@@ -126,6 +138,16 @@ export function createGlobe(container, credits) {
   widget.useBrowserRecommendedResolution = false
   widget.resolutionScale = Math.min(1, 1.5 / devicePixelRatio)
   widget.clock.shouldAnimate = false
+  smoothPrograms(scene)
+  // Cesium mesure la page à chaque image, ce qui force un recalcul de la mise en page : on ne le fait qu'au besoin.
+  const resize = widget.resize
+  let resized = true
+  widget.resize = () => {
+    if (!resized && !widget._forceResize && widget._lastDevicePixelRatio === devicePixelRatio) return
+    resized = false
+    resize.call(widget)
+  }
+  new ResizeObserver(() => (resized = true)).observe(widget.canvas)
 
   const tilingScheme = new WebMercatorTilingScheme()
   const world = new ImageryLayer(new UrlTemplateImageryProvider({
@@ -192,6 +214,7 @@ export function createGlobe(container, credits) {
   const june = JulianDate.fromIso8601('2026-06-08T00:00:00Z')
   let hour = 16.2
   let chosen = null
+  let haste = 0
   return {
     widget,
     scene,
@@ -213,10 +236,11 @@ export function createGlobe(container, credits) {
       wavePool.run('prime', { lon, lat }).catch(() => {})
       for (let z = 3; z <= 12; z++) groundPool.run('heights', { points: [[lon, lat]], z }).catch(() => {})
     },
-    /** En voyage, on saute les détails intermédiaires : seule la destination mérite d'être fine. */
-    travelling(on) {
-      globe.maximumScreenSpaceError = on ? 5 : 1.6
-      globe.preloadSiblings = !on
+    /** En voyage, on saute les détails intermédiaires. La finesse revient peu à peu, sans rafale de dalles à l'arrivée. */
+    travelling(on, dt) {
+      haste = clamp(haste + (on ? dt / 0.4 : -dt / 1.2), 0, 1)
+      globe.maximumScreenSpaceError = 1.6 * (5 / 1.6) ** haste
+      globe.preloadSiblings = haste === 0
     },
     setHour(h) {
       chosen = h

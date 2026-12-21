@@ -15,7 +15,9 @@ export class Bird {
   #aim = { x: 0, y: 0 }
   #turn = 0
   #climb = 0
+  #bank = 0
   #roll = 0
+  #widen = 0
   #boost = 0
   #pace = 1
   #time = 0
@@ -81,8 +83,8 @@ export class Bird {
     this.heading = this.camera.heading
     this.pitch = clamp(this.camera.pitch, -0.7, 0.3)
     this.#floor = this.surface.topAt(this.position)
-    this.#fov = this.camera.frustum.fov
-    this.#turn = this.#climb = this.#roll = this.#boost = 0
+    this.#fov ||= this.camera.frustum.fov
+    this.#turn = this.#climb = this.#bank = this.#boost = 0
     this.#pace = 1
     this.#level()
     this.speed = 20
@@ -93,8 +95,6 @@ export class Bird {
     if (!this.active) return
     this.active = false
     this.#held.clear()
-    this.camera.frustum.fov = this.#fov
-    this.#pose(0)
     this.scene.screenSpaceCameraController.enableInputs = true
     this.rig.enabled = true
     this.rig.idle = 0
@@ -109,7 +109,7 @@ export class Bird {
   }
 
   update(dt) {
-    if (!this.active) return
+    if (!this.active) return this.#settle(dt)
     this.#time += dt
     const has = (k) => (this.#held.has(k) ? 1 : 0)
     const turn = clamp(this.#aim.x + has('right') - has('left'), -1, 1)
@@ -117,7 +117,7 @@ export class Bird {
     const ease = 1 - Math.exp(-dt * 2.6)
     this.#turn += (turn - this.#turn) * ease
     this.#climb += (climb - this.#climb) * ease
-    this.#roll += (this.#turn * 0.62 - this.#roll) * (1 - Math.exp(-dt * 2.2))
+    this.#bank += (this.#turn * 0.62 - this.#bank) * (1 - Math.exp(-dt * 2.2))
     this.#boost += (has('fast') - this.#boost) * (1 - Math.exp(-dt * 1.8))
 
     const ground = this.surface.topAt(this.position)
@@ -149,8 +149,24 @@ export class Bird {
     // Battement d'ailes : une respiration à peine perceptible.
     const calm = this.rig.calm ? 0 : 1
     const beat = Math.sin(this.#time * 2.1) * 0.0035 * calm
-    this.camera.frustum.fov = this.#fov * (1 + this.#boost * 0.16 * calm)
-    this.#pose(this.#roll * (calm ? 1 : 0.2) + beat)
+    this.#widen = this.#boost * 0.16 * calm
+    this.camera.frustum.fov = this.#fov * (1 + this.#widen)
+    this.#roll = this.#bank * (calm ? 1 : 0.2) + beat
+    this.#pose(this.#roll)
+  }
+
+  /** Après l'atterrissage, l'horizon se redresse et le champ de vision se resserre en douceur. */
+  #settle(dt) {
+    if (!this.#fov) return
+    const { camera } = this
+    const keep = Math.exp(-dt * 5)
+    this.#roll *= keep
+    this.#widen *= keep
+    const done = Math.abs(this.#roll) < 0.001 && Math.abs(this.#widen) < 0.001
+    camera.frustum.fov = done ? this.#fov : this.#fov * (1 + this.#widen)
+    // À la verticale, cap et roulis se confondent : un voyage qui commence redresse déjà la vue.
+    if (!this.rig.flying && camera.pitch > -1.2) camera.setView({ orientation: { heading: camera.heading, pitch: camera.pitch, roll: done ? 0 : this.#roll } })
+    if (done) this.#fov = 0
   }
 
   /** Avance d'un pas. Devant une façade, l'oiseau glisse le long du mur au lieu de la traverser. */

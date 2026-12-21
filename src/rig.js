@@ -3,7 +3,7 @@ import {
   Cartesian2, Cartesian3, Cartographic, Ellipsoid, IntersectionTests, Math as CMath, Matrix3,
   Matrix4, Quaternion, Ray, Transforms, CameraEventType,
 } from 'cesium'
-import { ease, flightPitch, flightTime, zoomPath } from './flight.js'
+import { Flight, Pace, spring, STILL } from './flight.js'
 import { clamp, lerp, smoothstep } from './geo.js'
 import { MARGIN } from './surface.js'
 import { groundPool } from './workers.js'
@@ -11,6 +11,9 @@ import { groundPool } from './workers.js'
 const HALF = Math.PI / 2
 const MIN_RANGE = 160
 const MAX_RANGE = 26000000
+/** Marge visée en voyage au-dessus du sol et des toits affichés, et avances auxquelles on les sonde (s). */
+const AIR = 4
+const AHEAD = [0.25, 0.5, 0.9]
 
 /** Inclinaison naturelle selon la distance : à la verticale depuis l'espace, rasante près des toits. */
 export const naturalPitch = (range) =>
@@ -28,6 +31,15 @@ export class Rig {
   #landing = false
   #steady = 0
   #trip = null
+  #rate = 0
+  #spin = 0
+  #drift = 0
+  /** Décalage vertical en cours d'amortissement : relief à franchir, ou altitude d'arrivée connue tard. */
+  #lift = null
+  /** Élan d'un voyage interrompu par un geste. */
+  #coast = null
+  #clock = 0
+  #past = []
 
   constructor(globe, surface) {
     this.scene = globe.scene
@@ -58,8 +70,8 @@ export class Rig {
       this.#cursor = new Cartesian2(e.offsetX, e.offsetY)
     }, { passive: false })
     this.canvas.addEventListener('pointerdown', () => {
-      this.#pending = 0
       this.touch()
+      this.#halt()
     })
     this.canvas.addEventListener('dblclick', (e) => {
       if (!this.enabled) return
@@ -69,7 +81,51 @@ export class Rig {
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault())
     this.#orbitDrag()
     // Juste avant chaque image, après tous les mouvements : la caméra ne s'affiche jamais à un endroit interdit.
-    this.scene.preRender.addEventListener(() => this.#guard())
+    this.scene.preRender.addEventListener(() => {
+      this.#guard()
+      this.#remember()
+    })
+  }
+
+  /** Arrêt net : la main vient de saisir la Terre. */
+  #halt() {
+    this.#pending = this.#rate = this.#spin = this.#drift = 0
+    this.#coast = null
+  }
+
+  /** Garde les dernières positions affichées : la vitesse réelle s'en déduit, quelle qu'en soit la cause. */
+  #remember() {
+    const spare = this.#past.length > 5 ? this.#past.shift() : { eye: new Cartesian3(), dir: new Cartesian3(), up: new Cartesian3() }
+    spare.at = this.#clock
+    Cartesian3.clone(this.camera.positionWC, spare.eye)
+    Cartesian3.clone(this.camera.directionWC, spare.dir)
+    Cartesian3.clone(this.camera.upWC, spare.up)
+    this.#past.push(spare)
+  }
+
+  /** Mouvement de la caméra ces derniers instants, en distances de vue par seconde (voir flight.js). */
+  #speed(view) {
+    const now = this.#past.at(-1)
+    const then = now && this.#past.findLast((p) => now.at - p.at > 0.015)
+    if (!then || now.at - then.at > 0.25) return STILL
+    const dt = now.at - then.at
+    const inv = Matrix4.inverseTransformation(Transforms.eastNorthUpToFixedFrame(view.target), new Matrix4())
+    const before = Cartesian3.multiplyByScalar(then.dir, view.range, new Cartesian3())
+    Cartesian3.add(before, then.eye, before)
+    const d = Matrix4.multiplyByPoint(inv, before, new Cartesian3())
+    const a = this.#angles(inv, then.dir, then.up, view.steep)
+    const k = -1 / view.range / dt
+    return {
+      east: d.x * k, north: d.y * k, up: d.z * k,
+      heading: CMath.negativePiToPi(view.heading - a.heading) / dt, pitch: (view.pitch - a.pitch) / dt,
+    }
+  }
+
+  #angles(inv, dir, up, steep) {
+    const d = Matrix4.multiplyByPointAsVector(inv, dir, new Cartesian3())
+    const u = Matrix4.multiplyByPointAsVector(inv, up, new Cartesian3())
+    steep ??= Math.abs(d.z) > 0.9995
+    return { steep, heading: steep ? Math.atan2(u.x, u.y) : Math.atan2(d.x, d.y), pitch: Math.asin(clamp(d.z, -1, 1)) }
   }
 
   #orbitDrag() {
@@ -133,10 +189,10 @@ export class Rig {
     const floor = this.#landing ? MARGIN : this.surface.floorAt(c)
     const missing = floor - c.height
     if (missing > 0) {
-      if (missing > 14 && this.#safe && !this.flying) {
-        // Une façade : on reste du bon côté.
+      // Une façade : on reste du bon côté. Si c'est le sol qui vient de monter en s'affinant, on monte avec lui.
+      if (missing > 14 && this.#safe && !this.flying && this.surface.floorAt(this.#safe.at) <= this.#safe.at.height) {
         this.camera.setView(this.#safe)
-        this.#pending = 0
+        this.#pending = this.#rate = 0
         return
       }
       this.camera.setView({
@@ -145,6 +201,7 @@ export class Rig {
       })
     }
     this.#safe = {
+      at: Cartographic.clone(this.camera.positionCartographic),
       destination: Cartesian3.clone(this.camera.positionWC),
       orientation: { direction: Cartesian3.clone(this.camera.directionWC), up: Cartesian3.clone(this.camera.upWC) },
     }
@@ -152,9 +209,12 @@ export class Rig {
 
   /** Toute action du visiteur interrompt les mouvements automatiques. */
   touch() {
+    // Interrompu en plein vol, le voyage glisse encore un instant au lieu de se figer.
+    if (this.#trip) this.#coast = this.#speed(this.look())
     this.idle = 0
     this.circling = false
     this.#tween = null
+    this.#lift = null
     this.flying = false
     this.#trip?.done(false)
     this.#trip = null
@@ -183,13 +243,9 @@ export class Rig {
     }
     const frame = Transforms.eastNorthUpToFixedFrame(target)
     const inv = Matrix4.inverseTransformation(frame, new Matrix4())
-    const d = Matrix4.multiplyByPointAsVector(inv, this.camera.directionWC, new Cartesian3())
-    const u = Matrix4.multiplyByPointAsVector(inv, this.camera.upWC, new Cartesian3())
-    const steep = Math.abs(d.z) > 0.9995
     return {
       target,
-      heading: steep ? Math.atan2(u.x, u.y) : Math.atan2(d.x, d.y),
-      pitch: Math.asin(clamp(d.z, -1, 1)),
+      ...this.#angles(inv, this.camera.directionWC, this.camera.upWC),
       range: Cartesian3.distance(target, this.camera.positionWC),
     }
   }
@@ -206,7 +262,7 @@ export class Rig {
 
   pose({ target, heading, pitch, range }) {
     const frame = Transforms.eastNorthUpToFixedFrame(target)
-    const p = clamp(pitch, -HALF, -0.02)
+    const p = clamp(pitch, -HALF, 0.6)
     const dir = new Cartesian3(Math.sin(heading) * Math.cos(p), Math.cos(heading) * Math.cos(p), Math.sin(p))
     const up = new Cartesian3(-Math.sin(p) * Math.sin(heading), -Math.sin(p) * Math.cos(heading), Math.cos(p))
     const offset = Cartesian3.multiplyByScalar(dir, -range, new Cartesian3())
@@ -226,7 +282,8 @@ export class Rig {
   /** Place la caméra d'un coup et annule tout mouvement encore en cours. */
   jump(view) {
     this.touch()
-    this.#pending = 0
+    this.#halt()
+    this.#past.length = 0
     this.#cursor = null
     this.#safe = null
     this.#landing = true
@@ -249,11 +306,15 @@ export class Rig {
   }
 
   #zoom(dt) {
-    if (Math.abs(this.#pending) < 0.0005) {
-      this.#pending = 0
+    if (Math.abs(this.#pending) < 0.0005 && Math.abs(this.#rate) < 0.004) {
+      this.#pending = this.#rate = 0
       return
     }
-    const step = this.#pending * (1 - Math.exp(-dt * 7))
+    // La vitesse s'installe en quelques images, et reste bornée quand on part de très loin.
+    const change = (clamp(this.#pending * 7, -7, 7) - this.#rate) * (1 - Math.exp(-dt * 30))
+    this.#rate += change * this.#rate < 0 ? change : clamp(change, -dt * 30, dt * 30)
+    let step = this.#rate * dt
+    if (step * this.#pending > 0 && Math.abs(step) > Math.abs(this.#pending)) step = this.#pending
     this.#pending -= step
     const view = this.look()
     const held = this.#cursor && this.pick(this.#cursor)
@@ -291,7 +352,8 @@ export class Rig {
     let dh = (change.heading ?? from.heading) - from.heading
     dh = CMath.negativePiToPi(dh)
     const dp = (change.pitch ?? from.pitch) - from.pitch
-    this.#tween = { from, dh, dp, t: 0, seconds }
+    this.#tween = { from, dh, dp, t: 0, seconds, spin: this.#spin * seconds }
+    this.#spin = 0
   }
 
   toggleTilt() {
@@ -305,26 +367,53 @@ export class Rig {
   }
 
   update(dt) {
-    if (this.#trip) this.#travel()
-    if (!this.enabled || this.flying) return
+    dt = Math.min(dt, 0.05)
+    if (this.#trip) {
+      this.#travel()
+      return
+    }
+    this.#clock += dt
+    if (!this.enabled) {
+      this.#halt()
+      this.#lift = null
+      return
+    }
+    if (this.#lift) this.#settle(dt)
+    if (this.#coast) this.#glide(dt)
     if (this.#tween) {
       const w = this.#tween
       w.t = Math.min(1, w.t + dt / w.seconds)
       const e = w.t * w.t * (3 - 2 * w.t)
-      this.place({ ...w.from, heading: w.from.heading + w.dh * e, pitch: w.from.pitch + w.dp * e })
+      this.place({ ...w.from, heading: w.from.heading + w.dh * e + w.spin * w.t * (1 - w.t) ** 2, pitch: w.from.pitch + w.dp * e })
       if (w.t === 1) this.#tween = null
       return
     }
     this.#zoom(dt)
     this.idle += dt
-    if (this.circling) {
+    // Les rotations lentes s'installent et s'éteignent peu à peu.
+    this.#spin += ((this.circling ? 0.045 : 0) - this.#spin) * (1 - Math.exp(-dt * 1.4))
+    if (this.circling || this.#spin > 0.0005) {
       const view = this.look()
-      this.place({ ...view, heading: view.heading + dt * 0.045 })
-    } else if (this.idle > 2.5 && this.height > 7000000 && !this.calm) {
-      // La planète tourne tant que personne n'y touche.
-      const speed = 0.035 * smoothstep(7000000, 10000000, this.height) * smoothstep(2.5, 5, this.idle)
-      this.camera.rotate(Cartesian3.UNIT_Z, speed * dt)
-    }
+      this.place({ ...view, heading: view.heading + dt * this.#spin })
+    } else this.#spin = 0
+    // La planète tourne tant que personne n'y touche.
+    const turn = !this.circling && this.idle > 2.5 && this.height > 7000000 && !this.calm
+      ? 0.035 * smoothstep(7000000, 10000000, this.height) * smoothstep(2.5, 5, this.idle) : 0
+    this.#drift = turn || (this.#drift > 0.0002 ? this.#drift * Math.exp(-dt * 5) : 0)
+    if (this.#drift) this.camera.rotate(Cartesian3.UNIT_Z, this.#drift * dt)
+  }
+
+  /** Élan restant après un voyage interrompu : il s'éteint en une demi-seconde. */
+  #glide(dt) {
+    const s = this.#coast
+    const view = this.look()
+    const k = view.range * dt
+    const frame = Transforms.eastNorthUpToFixedFrame(view.target)
+    const target = Matrix4.multiplyByPoint(frame, new Cartesian3(s.east * k, s.north * k, s.up * k), new Cartesian3())
+    this.place({ ...view, target, heading: view.heading + s.heading * dt, pitch: Math.min(view.pitch + s.pitch * dt, Math.max(view.pitch, -0.05)) })
+    const fade = Math.exp(-dt * 8)
+    for (const key in STILL) s[key] *= fade
+    if (Math.hypot(s.east, s.north, s.up, s.heading, s.pitch) < 0.01) this.#coast = null
   }
 
   /** `rise` : hauteur visée au-dessus du sol. */
@@ -350,62 +439,100 @@ export class Rig {
   }
 
   /**
-   * Voyage vers un lieu en 4 à 5 secondes : la Terre tourne et grossit vers la destination.
+   * Voyage vers un lieu : 4 à 5 secondes au loin, où la Terre tourne et grossit vers la destination ; deux à
+   * trois d'une rue à l'autre. Il prolonge le mouvement en cours, même si l'on change d'avis en plein vol.
    * Renvoie true si le voyage est allé au bout.
    */
   flyTo(place, { circle = true } = {}) {
+    const here = this.look()
+    const speed = this.calm ? STILL : this.#speed(here)
     this.touch()
-    this.#pending = 0
+    this.#halt()
     this.flying = true
-    this.#landing = true
+    this.#landing = false
     this.#steady = 0
     this.#safe = null
     // On part tout de suite ; l'altitude exacte de l'arrivée est corrigée dès qu'elle est connue.
-    const view = this.#viewAt(place, 0)
-    const from = this.look()
-    const a = Cartesian3.normalize(from.target, new Cartesian3())
-    const b = Cartesian3.normalize(view.target, new Cartesian3())
-    const angle = Cartesian3.angleBetween(a, b)
-    const path = zoomPath(angle * 6371000, from.range, view.range)
+    const to = this.#viewAt(place, this.scene.globe.getHeight(Cartographic.fromDegrees(place.lon, place.lat)) ?? place.h ?? 0)
+    const flat = ({ target, heading, pitch, range }) => {
+      const c = Cartographic.fromCartesian(target)
+      return { lon: c.longitude, lat: c.latitude, h: c.height, heading, pitch, range }
+    }
     return new Promise((done) => {
-      const trip = {
-        path, from, to: view, a, b, angle, circle, done, started: performance.now(),
-        turn: CMath.negativePiToPi(view.heading - from.heading),
-        seconds: this.calm ? 1.2 : flightTime(path.length),
-        low: Cartographic.fromCartesian(from.target)?.height ?? 0,
-        high: 0,
-      }
-      this.#trip = trip
+      const flight = new Flight(flat(here), flat(to), speed, this.calm ? 1.2 : undefined)
+      const lift = { x: 0, v: 0, flight, known: false, need: AHEAD.map(() => 0), turn: 0 }
+      this.#lift = lift
+      this.#trip = { flight, circle, done, t: 0, pace: new Pace(), last: performance.now() }
       this.#groundAt(place).then((ground) => {
-        trip.to = this.#viewAt(place, ground)
-        trip.high = Cartographic.fromCartesian(trip.to.target).height
+        lift.known = true
+        if (this.#lift !== lift) return
+        // La trajectoire vise aussitôt la bonne altitude ; l'écart déjà parcouru s'amortit sans se voir.
+        const gain = flat(this.#viewAt(place, ground)).h - flight.to.h
+        flight.to.h += gain
+        const t = this.#trip?.t ?? flight.seconds
+        lift.x -= gain * flight.progress(t)
+        lift.v -= gain * (flight.progress(t + 0.005) - flight.progress(t - 0.005)) * 100
       })
     })
   }
 
+  /** Décalage vertical qu'il faut au moins ajouter à cette position pour passer au-dessus du sol et des toits. */
+  #need(c) {
+    return c.height > 12000 ? -Infinity : this.surface.floorAt(c) + 0.1 - c.height
+  }
+
   #travel() {
     const k = this.#trip
-    const t = Math.min(1, (performance.now() - k.started) / 1000 / k.seconds)
-    const e = ease(t)
-    const { u, w } = k.path.at(k.path.length * e)
-    // Point visé, le long du plus court chemin sur la sphère.
-    const s = Math.sin(k.angle)
-    const [p, q] = s < 1e-7 ? [1 - u, u] : [Math.sin((1 - u) * k.angle) / s, Math.sin(u * k.angle) / s]
-    const g = Cartographic.fromCartesian(new Cartesian3(
-      (k.a.x * p + k.b.x * q) * 6371000, (k.a.y * p + k.b.y * q) * 6371000, (k.a.z * p + k.b.z * q) * 6371000))
-    const goal = t === 1 ? k.to.target : Cartesian3.fromRadians(g.longitude, g.latitude, lerp(k.low, k.high, e))
-    this.place(t === 1 ? k.to : {
-      target: goal,
-      heading: k.from.heading + k.turn * smoothstep(0.25, 1, e),
-      pitch: flightPitch(w, e, k.from, k.to),
-      range: Math.min(w, MAX_RANGE),
-    })
-    if (t < 1) return
+    const now = performance.now()
+    const dt = k.pace.step((now - k.last) / 1000)
+    k.last = now
+    this.#clock += dt
+    k.t = Math.min(k.flight.seconds, k.t + dt)
+    const at = (t) => {
+      const v = k.flight.at(Math.min(t, k.flight.seconds))
+      return { ...v, range: Math.min(v.range, MAX_RANGE), target: Cartesian3.fromRadians(v.lon, v.lat, v.h) }
+    }
+    const view = at(k.t)
+    // On sonde tour à tour un peu plus loin sur la route, pour prendre de la hauteur à temps et en douceur.
+    const l = this.#lift
+    const i = l.turn++ % AHEAD.length
+    const eye = (v) => Cartographic.fromCartesian(this.pose(v).destination)
+    if (view.range < 60000) l.need[i] = this.#need(eye(at(k.t + AHEAD[i])))
+    const least = this.#need(eye(view))
+    this.#raise(l, Math.max(0, AIR + Math.max(least, ...l.need)), least, dt)
+    this.place({ ...view, target: Cartesian3.fromRadians(view.lon, view.lat, view.h + l.x) })
+    if (k.t < k.flight.seconds) return
     this.#trip = null
     this.flying = false
     this.#safe = null
     this.idle = 0
     this.circling = k.circle && !this.calm
     k.done(true)
+  }
+
+  #raise(l, goal, least, dt) {
+    spring(l, goal, goal > l.x ? 7 : 3, dt)
+    if (l.x < least) {
+      l.x = least
+      l.v = Math.max(l.v, 0)
+    }
+  }
+
+  /** Après l'arrivée : finit d'amortir le décalage vertical, tant que le relief se précise. */
+  #settle(dt) {
+    const l = this.#lift
+    const c = this.camera.positionCartographic
+    const before = l.x
+    this.#steady = this.surface.settled ? this.#steady + 1 : 0
+    const least = this.#need(new Cartographic(c.longitude, c.latitude, c.height - l.x))
+    const goal = Math.max(0, least)
+    this.#raise(l, goal, least, dt)
+    if (Math.abs(l.x - before) > 0.001) {
+      this.camera.setView({
+        destination: Cartesian3.fromRadians(c.longitude, c.latitude, c.height + l.x - before),
+        orientation: { direction: Cartesian3.clone(this.camera.directionWC), up: Cartesian3.clone(this.camera.upWC) },
+      })
+    }
+    if (l.known && this.#steady > 25 && Math.abs(l.x - goal) < 0.05 && Math.abs(l.v) < 0.05) this.#lift = null
   }
 }

@@ -99,7 +99,8 @@ export function reliefMesh({ lon, lat, radius, rings, sides }, heightAt, uvAt) {
         const l = Math.hypot(...n) || 1
         n = n.map((c_) => c_ / l)
       }
-      m.vertex(p, n, uvAt(...place(i, k)), [0, Math.max(0, p[2]), TOP, 0], [1, 1, 1])
+      // La hauteur vraie, et non z : replié, le morceau épouse la courbure de la Terre et disparaît dessous.
+      m.vertex(p, n, uvAt(...place(i, k)), [0, heights[i * sides + k], TOP, 0], [1, 1, 1])
       if (i === rings) continue
       const [a, b] = [i * sides + k, i * sides + ((k + 1) % sides)]
       m.index.push(a, a + sides, b + sides, a, b + sides, b)
@@ -112,7 +113,8 @@ export function reliefMesh({ lon, lat, radius, rings, sides }, heightAt, uvAt) {
     const f = m.position.length / 3
     for (const s of [k, k + 1]) {
       const p = at(rings, s)
-      for (const z of [p[2], p[2] - heights[rings * sides + (s % sides)]]) m.vertex([p[0], p[1], z], n, [0, 0], [s * around, Math.max(0, z), CUT, high / 16], [0.47, 0.38, 0.3])
+      const h = heights[rings * sides + (s % sides)]
+      for (const y of [h, 0]) m.vertex([p[0], p[1], p[2] - h + y], n, [0, 0], [s * around, y, CUT, high / 16], [0.47, 0.38, 0.3])
     }
     m.index.push(f, f + 1, f + 3, f, f + 3, f + 2)
   }
@@ -252,6 +254,9 @@ export function countryMesh(polygons, keep) {
   const top = 14000 + radius * 0.012 + radius * radius * 1.2e-9
   const shapes = kept.map((p) => p.rings.map((r) => densify(r, step / 111000)))
   const enu = enuProjector(lon, lat, 0)
+  // Profondeur dont chaque point s'enfonce une fois replié : plus grande au bord. Le pays émerge donc de son centre
+  // et gagne ses frontières, au lieu d'apparaître d'un coup.
+  const depth = (q) => top / (1 - 0.9 * Math.min(1, Math.hypot(...q) / radius))
   const all = shapes.flatMap((s) => s[0].map((q) => flat.from(flat.to(q))))
   const box = [Math.min(...all.map((p) => p[0])), Math.min(...all.map((p) => p[1])), Math.max(...all.map((p) => p[0])), Math.max(...all.map((p) => p[1]))]
   const build = (uvAt) => {
@@ -266,19 +271,24 @@ export function countryMesh(polygons, keep) {
         const g = flat.from(q)
         const p = enu(...g, top)
         const up = enu(...g, top + 1)
-        m.vertex(p, [up[0] - p[0], up[1] - p[1], up[2] - p[2]], uvAt(...g), [0, top, TOP, 0], [1, 1, 1])
+        m.vertex(p, [up[0] - p[0], up[1] - p[1], up[2] - p[2]], uvAt(...g), [0, depth(q), TOP, 0], [1, 1, 1])
       }
       for (const t of tris) m.index.push(first + t)
       const turn = Math.sign(signed(rings[0].map(flat.to)))
       for (const ring of rings) {
         const line = ring.map((q) => flat.from(flat.to(q)))
+        const sink = ring.map((q) => depth(flat.to(q)))
         line.forEach((g, i) => {
-          const h = line[(i + 1) % line.length]
+          const next = (i + 1) % line.length
+          const h = line[next]
           const c = [enu(...g, top), enu(...g, 0), enu(...h, top), enu(...h, 0)]
           const [dx, dy] = [c[2][0] - c[0][0], c[2][1] - c[0][1]]
           const l = Math.hypot(dx, dy) || 1
           const f = m.position.length / 3
-          c.forEach((p, j) => m.vertex(p, [(turn * dy) / l, (-turn * dx) / l, 0], [0, 0], [0, j % 2 ? 0 : top, CUT, top], [0.93, 0.74, 0.34]))
+          c.forEach((p, j) => {
+            const d = sink[j < 2 ? i : next]
+            m.vertex(p, [(turn * dy) / l, (-turn * dx) / l, 0], [0, 0], [0, j % 2 ? 0 : d, CUT, d], [0.93, 0.74, 0.34])
+          })
           m.index.push(f, f + 1, f + 3, f, f + 3, f + 2)
         })
       }

@@ -4,7 +4,7 @@ import test from 'node:test'
 import { feature } from 'topojson-client'
 import { SIZES } from '../src/data/sizes.js'
 import { distance, enuProjector } from '../src/geo.js'
-import { capOf, formatArea, formatHeight, formatRatio, lineUp, travel, viewRange } from '../src/lineup.js'
+import { capOf, formatArea, formatHeight, formatRatio, framed, growth, keyOf, lineUp, travel, veil, viewRange } from '../src/lineup.js'
 import { countryMesh, equalArea, landmarkMesh, reliefMesh } from '../src/worker/pieces.js'
 import { reliefHeight } from '../src/worker/relief.js'
 
@@ -120,4 +120,51 @@ test('les mesures s’écrivent à la française', () => {
   assert.equal(formatArea(5.4831e11).replace(/\s/g, ' '), '548 000 km²')
   assert.equal(formatRatio(26.8), '27')
   assert.equal(formatRatio(1.84), '1,8')
+})
+
+test('chaque élément du catalogue a son identité, et un homonyme lointain la sienne', () => {
+  const keys = Object.values(SIZES).flat().map(keyOf)
+  assert.equal(new Set(keys).size, keys.length)
+  const peak = { type: 'relief', name: 'Aiguille Noire', lat: 45.8, lon: 6.9 }
+  assert.equal(keyOf(peak), keyOf({ ...peak, height: 12 }))
+  assert.notEqual(keyOf(peak), keyOf({ ...peak, lat: 44.1 }))
+})
+
+test('un élément sort de terre, y rentre plus vite, et peut changer d’avis en route', () => {
+  const run = (grow, up, seconds) => {
+    for (let i = 0; i < seconds * 60; i++) grow = growth(grow, up, 1 / 60)
+    return grow
+  }
+  assert.ok(run(0, true, 1) < 1)
+  assert.equal(run(0, true, 1.4), 1)
+  assert.equal(run(1, false, 0.65), 0)
+  const half = run(1, false, 0.3)
+  assert.ok(half > 0.4 && half < 0.6)
+  assert.ok(Math.abs(growth(half, true, 1 / 60) - half) < 0.02)
+  assert.equal(growth(0.2, true, 100), 1)
+  assert.equal(veil(0.5), 0)
+  assert.equal(veil(1), 1)
+})
+
+test('un groupe n’est bien cadré que si tous ses points sont dans le cadre', () => {
+  const box = { left: 370, right: 1430, top: 50, bottom: 840 }
+  assert.ok(framed([{ x: 400, y: 60 }, { x: 1400, y: 800 }], box))
+  assert.ok(!framed([{ x: 400, y: 60 }, { x: 200, y: 800 }], box))
+  assert.ok(!framed([{ x: 400, y: 60 }, null], box))
+})
+
+test('replié, un relief ou un pays ne dépasse plus de la Terre', () => {
+  // Le programme graphique abaisse chaque point de facade.y : le dessus doit finir sur le globe ou dessous.
+  const R = 6371000
+  const left = (m) => {
+    let most = -Infinity
+    for (let i = 0; i < m.position.length / 3; i++) {
+      const [x, y, z] = m.position.slice(i * 3, i * 3 + 3)
+      most = Math.max(most, z - Math.max(0, m.facade[i * 4 + 1]) + (x * x + y * y) / (2 * R))
+    }
+    return most
+  }
+  const { mesh } = reliefMesh({ lon: -155, lat: 19.8, radius: 30000, rings: 20, sides: 40 }, () => 3000, () => [0, 0])
+  assert.ok(left(mesh) < 8 + 30000 * 0.001, `relief : ${left(mesh)} m`)
+  assert.ok(left(country('Suisse').build(() => [0, 0])) < 60)
 })

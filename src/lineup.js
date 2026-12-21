@@ -1,5 +1,5 @@
 // Range des éléments côte à côte sur la Terre et calcule d'où les regarder. Fonctions pures, testées sans navigateur.
-import { RAD, clamp } from './geo.js'
+import { RAD, clamp, smoothstep } from './geo.js'
 
 const R = 6371000
 
@@ -59,6 +59,20 @@ export function capOf(discs) {
   }
   return { lon: Math.atan2(c[1], c[0]) / RAD, lat: Math.asin(clamp(c[2], -1, 1)) / RAD, angle: reach(c).a }
 }
+
+/** Identité d'un élément. Deux sommets homonymes restent distincts, grâce à leur position. */
+export const keyOf = ({ type, name, lat, lon }) => (type === 'relief' ? `${type}/${name}/${lat.toFixed(1)}/${lon.toFixed(1)}` : `${type}/${name}`)
+
+/** Durées, en secondes, pour sortir de terre et pour y rentrer. */
+const [UP, DOWN] = [1.3, 0.6]
+/** Avancement de 0 (sous terre) à 1 (debout), une image plus tard. On peut changer d'avis à tout moment. */
+export const growth = (grow, up, dt) => clamp(grow + (up ? dt / UP : -dt / DOWN), 0, 1)
+/** La règle et l'étiquette n'existent que sur un élément presque debout. */
+export const veil = (rise) => smoothstep(0.55, 1, rise)
+
+/** Tous ces points de l'écran tiennent-ils dans le cadre ? `null` : un point caché par la Terre ou derrière nous. */
+export const framed = (points, { left, right, top, bottom }) =>
+  points.every((p) => p && p.x >= left && p.x <= right && p.y >= top && p.y <= bottom)
 
 const number = (v, digits) => v.toLocaleString('fr-FR', { maximumFractionDigits: digits })
 

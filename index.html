@@ -46,7 +46,8 @@
 
     <section id="compare" class="glass sheet" data-frost="9" data-pull="60" aria-labelledby="compare-title" inert>
       <header><h2 id="compare-title">Tailles réelles</h2><button type="button" class="close" aria-label="Fermer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17" /></svg></button></header>
-      <div id="placed" hidden>
+      <div id="placed" class="empty">
+        <p class="none">Cliquez sur un élément pour le faire apparaître à sa vraie taille, encore une fois pour le faire disparaître.</p>
         <ul></ul>
         <label class="row" id="sea-row"><span>Altitudes depuis la mer</span><input id="from-sea" type="checkbox" role="switch" checked /></label>
         <div class="acts"><button type="button" id="see">Tout voir</button><button type="button" id="bring">Amener ici</button><button type="button" id="clear">Tout retirer</button></div>
@@ -59,7 +60,6 @@
     <section class="intro">
       <p class="title" aria-hidden="true">Earth Visit</p>
       <p>Choisissez une destination, ou approchez-vous <span class="mouse">avec la molette</span><span class="touch">en écartant deux doigts</span>.</p>
-      <p class="wait" role="status">Préparation du globe</p>
     </section>
 
     <section class="where glass" data-bezel="26" data-frost="4" aria-live="polite">

@@ -1,10 +1,13 @@
 // Noms des villes et des sommets, posés sur le globe en HTML pour rester nets.
-import { Cartesian2, Cartesian3, Math as CMath, SceneTransforms } from 'cesium'
+import { Cartesian3, Math as CMath, Matrix4 } from 'cesium'
 import { CITIES } from './data/places.js'
 import { clamp, distance } from './geo.js'
 import { groundPool, waterPool } from './workers.js'
 
 const MAX = 26
+/** En plein voyage, les noms défilent trop vite pour être lus : quelques grandes villes suffisent. */
+const MAX_FLYING = 8
+const AVOID = '.brand, .gauge, .where, .tools, .search, .measure:not([hidden]), #compare.open, body:not(.started) .intro'
 
 export class Labels {
   visible = true
@@ -12,6 +15,9 @@ export class Labels {
   #pool = []
   #shown = new Map()
   #since = 1
+  #sorted = 1
+  #size = [innerWidth, innerHeight]
+  #project = new Matrix4()
   #query = ''
   #busy = false
   #reserved = []
@@ -32,6 +38,7 @@ export class Labels {
       const node = e.target.closest('button')
       if (node?.place) onPick(node.place)
     })
+    new ResizeObserver(([{ contentRect: r }]) => (this.#size = [r.width, r.height])).observe(this.scene.canvas)
     this.#pointer(onPick)
   }
 
@@ -54,9 +61,14 @@ export class Labels {
   }
 
   #under({ clientX, clientY }) {
+    if (this.rig.flying) return null
     for (const node of this.#shown.values()) {
-      const r = node.firstChild.getBoundingClientRect()
-      if (clientX > r.left && clientX < r.right && clientY > r.top && clientY < r.bottom + 14) return node
+      if (!node.aim) continue
+      // Mesurée une seule fois : la position, elle, est déjà connue.
+      node.box ??= [node.firstChild.offsetWidth / 2, node.offsetHeight, node.firstChild.offsetHeight]
+      const [half, tall, head] = node.box
+      const top = node.y - tall - (node === this.#hot ? 24 : 0)
+      if (Math.abs(clientX - node.x) < half && clientY > top && clientY < node.y - tall + head + 14) return node
     }
     return null
   }
@@ -74,6 +86,10 @@ export class Labels {
     const { lon, lat } = place
     this.#goal = { ...place, kind: 'goal', rank: -9, point: place.point ?? Cartesian3.fromDegrees(lon, lat, 0) }
     this.#goalFade = 1
+    this.#sorted = 1
+    const goal = this.#goal
+    // Une adresse trouvée par la recherche n'a pas d'altitude : on la demande, sans attendre.
+    if (!place.point) groundPool.run('heights', { points: [[lon, lat]] }).then(([h]) => (goal.point = Cartesian3.fromDegrees(lon, lat, h)), () => {})
   }
 
   async #refresh(height) {
@@ -107,88 +123,148 @@ export class Labels {
   }
 
   update(dt) {
-    const height = this.rig.height
+    const { flying } = this.rig
     this.#since += dt
-    if (this.#since > 0.4) {
+    if (this.#since > 0.4 && !flying) {
       this.#since = 0
       // Les noms ne passent jamais derrière l'altimètre, le titre ou les boutons.
-      this.#reserved = [...document.querySelectorAll('.brand, .gauge, .where, .tools, .search, .measure:not([hidden]), #compare.open, body:not(.started) .intro')].map((el) => {
+      this.#reserved = [...document.querySelectorAll(AVOID)].map((el) => {
         const r = el.getBoundingClientRect()
         return [r.left - 6, r.top - 6, r.right + 6, r.bottom + 6]
       })
-      this.#refresh(height)
+      this.#refresh(this.rig.height)
     }
-    const { camera, canvas } = this.scene
-    const w = canvas.clientWidth
-    const h = canvas.clientHeight
-    const eye = camera.positionWC
-    const horizon = Math.sqrt(Math.max(0, Cartesian3.magnitudeSquared(eye) - 6360000 ** 2)) * 1.02
-    const limit = Math.min(horizon, Math.max(45000, height * 9))
-    const maxRank = height > 9e6 ? 0.5 : height > 4e6 ? 1.5 : height > 1.5e6 ? 2.5 : 9
-    const picked = []
-    const pixel = new Cartesian2()
+    const { camera } = this.scene
+    Matrix4.multiply(camera.frustum.projectionMatrix, camera.viewMatrix, this.#project)
+    this.#sorted += dt
+    if (this.#goal && !flying) {
+      this.#goalFade -= dt / 0.9
+      if (this.#goalFade <= 0) {
+        this.#goal = null
+        this.#sorted = 1
+      }
+    }
+    // Le choix des noms attend quelques images ; leur position, elle, suit chaque image.
+    if (this.#sorted > (flying ? 0.2 : 0.07)) {
+      this.#sorted = 0
+      this.#choose(flying)
+    }
+    this.#draw(dt)
+  }
+
+  /** Position à l'écran, ou null derrière la caméra. Calculée sans lire la page, contrairement à SceneTransforms. */
+  #pixel({ x, y, z }) {
+    const m = this.#project
+    const w = m[3] * x + m[7] * y + m[11] * z + m[15]
+    if (w <= 0) return null
+    const [width, height] = this.#size
+    return [
+      (0.5 + (0.5 * (m[0] * x + m[4] * y + m[8] * z + m[12])) / w) * width,
+      (0.5 - (0.5 * (m[1] * x + m[5] * y + m[9] * z + m[13])) / w) * height,
+    ]
+  }
+
+  #horizon(eye) {
+    return Math.sqrt(Math.max(0, Cartesian3.magnitudeSquared(eye) - 6360000 ** 2)) * 1.02
+  }
+
+  /** Choisit les noms à montrer et leur opacité. */
+  #choose(flying) {
+    const { height } = this.rig
+    const [w, h] = this.#size
+    const eye = this.scene.camera.positionWC
+    const limit = Math.min(this.#horizon(eye), Math.max(45000, height * 9))
+    const maxRank = height > 9e6 || (flying && height > 1e6) ? 0.5 : height > 4e6 ? 1.5 : height > 1.5e6 ? 2.5 : 9
     const boxes = [...this.#reserved]
+    const picked = new Map()
     if (this.#goal) {
-      if (!this.rig.flying) this.#goalFade -= dt / 0.9
-      const p = this.#goal
-      const seen = Cartesian3.distance(eye, p.point) < horizon && SceneTransforms.worldToWindowCoordinates(this.scene, p.point, pixel)
-      if (this.#goalFade <= 0) this.#goal = null
-      else if (seen) {
-        const x = clamp(pixel.x, 90, w - 90)
-        const y = clamp(pixel.y, 150, h - 130)
+      picked.set(this.#goal, 1)
+      const at = this.#pixel(this.#goal.point)
+      if (at) {
+        const [x, y] = this.#inside(at)
         boxes.push([x - 150, y - 110, x + 150, y + 30])
-        picked.push({ p, x, y, fade: clamp(this.#goalFade * 1.6, 0, 1) })
       }
     }
     if (this.visible) {
       const all = []
-      for (const list of [CITIES, this.nearby]) {
+      for (const list of flying ? [CITIES] : [CITIES, this.nearby]) {
         for (const p of list) {
           if (p.rank > maxRank || p.name === this.#goal?.name) continue
           const d = Cartesian3.distance(eye, p.point)
           if (d > limit || (list !== CITIES && d > Math.max(30000, height * 5)) || d < 500) continue
-          all.push({ p, d, score: p.rank + (list === CITIES ? -1 : 0) + (this.#shown.has(p) ? -0.8 : 0) + (d / limit) * 2 })
+          all.push({ p, d, score: p.rank + (list === CITIES ? -1 : 0) + (this.#shown.get(p)?.aim ? -0.8 : 0) + (d / limit) * 2 })
         }
       }
       all.sort((a, b) => a.score - b.score)
       for (const { p, d } of all) {
-        if (picked.length >= MAX) break
-        if (!SceneTransforms.worldToWindowCoordinates(this.scene, p.point, pixel)) continue
-        const { x, y } = pixel
+        if (picked.size >= (flying ? MAX_FLYING : MAX)) break
+        const at = this.#pixel(p.point)
+        if (!at) continue
+        const [x, y] = at
         if (x < 30 || x > w - 30 || y < 90 || y > h - 110) continue
         if (this.surface.pieces?.hides(eye, p.point)) continue
         const half = p.name.length * 4.2 + 16
         const box = [x - half, y - 62, x + half, y + 4]
         if (boxes.some((b) => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1])) continue
         boxes.push(box)
-        picked.push({ p, x, y, fade: clamp((limit - d) / (limit * 0.15), 0, 1) })
+        picked.set(p, clamp((limit - d) / (limit * 0.15), 0, 1))
       }
     }
+    for (const [p, node] of this.#shown) if (!picked.has(p)) node.aim = 0
+    for (const [p, aim] of picked) (this.#shown.get(p) ?? this.#show(p)).aim = aim
+  }
 
-    const next = new Map()
-    for (const item of picked) {
-      const { p } = item
-      let node = this.#shown.get(p)
-      if (!node) {
-        node = this.#pool.pop() ?? this.#make()
-        node.place = p
-        node.dataset.kind = p.kind === 'goal' ? 'city' : p.kind
-        node.classList.toggle('goal', p.kind === 'goal')
-        node.children[0].textContent = p.name
-        node.children[1].textContent = p.ele ? `${p.ele.toLocaleString('fr-FR')} m` : (p.country ?? '')
-        node.hidden = false
+  #inside([x, y]) {
+    return [clamp(x, 90, this.#size[0] - 90), clamp(y, 150, this.#size[1] - 130)]
+  }
+
+  /** Place les noms choisis, et fait apparaître ou disparaître chacun en fondu. */
+  #draw(dt) {
+    const eye = this.scene.camera.positionWC
+    const step = dt / 0.22
+    for (const [p, node] of this.#shown) {
+      const goal = p === this.#goal
+      let { aim } = node
+      let at = this.#pixel(p.point)
+      if (goal) {
+        aim = clamp(this.#goalFade * 1.6, 0, 1)
+        if (at) at = Cartesian3.distance(eye, p.point) < this.#horizon(eye) ? this.#inside(at) : null
       }
-      this.#shown.delete(p)
-      node.style.transform = `translate(${item.x.toFixed(1)}px, ${item.y.toFixed(1)}px) translate(-50%, -100%)`
-      node.style.opacity = item.fade.toFixed(2)
-      next.set(p, node)
+      if (!at) aim = 0
+      node.fade = this.rig.calm ? aim : clamp(aim, node.fade - step, node.fade + step)
+      if (!goal && !aim && node.fade < 0.01) {
+        this.#release(p, node)
+        continue
+      }
+      if (at) {
+        const place = `translate(${at[0].toFixed(1)}px, ${at[1].toFixed(1)}px) translate(-50%, -100%)`
+        if (place !== node.placed) node.style.transform = node.placed = place
+        ;[node.x, node.y] = at
+      }
+      const fade = node.fade.toFixed(2)
+      if (fade !== node.faded) node.style.opacity = node.faded = fade
     }
-    for (const node of this.#shown.values()) {
-      node.hidden = true
-      if (node === this.#hot) this.#hover(null)
-      this.#pool.push(node)
-    }
-    this.#shown = next
+  }
+
+  #show(p) {
+    const node = this.#pool.pop() ?? this.#make()
+    node.place = p
+    node.box = null
+    node.fade = 0
+    node.dataset.kind = p.kind === 'goal' ? 'city' : p.kind
+    node.classList.toggle('goal', p.kind === 'goal')
+    node.children[0].textContent = p.name
+    node.children[1].textContent = p.ele ? `${p.ele.toLocaleString('fr-FR')} m` : (p.country ?? '')
+    node.hidden = false
+    this.#shown.set(p, node)
+    return node
+  }
+
+  #release(p, node) {
+    node.hidden = true
+    if (node === this.#hot) this.#hover(null)
+    this.#shown.delete(p)
+    this.#pool.push(node)
   }
 
   #make() {
