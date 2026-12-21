@@ -4,6 +4,7 @@ import {
   Cartesian4, DerivedCommand, DrawCommand, Model, PixelFormat, Primitive, SceneMode, ShaderProgram, TerrainEncoding,
   Texture, _shadersBrdfLutGeneratorFS as brdfSource,
 } from 'cesium'
+import { Sea, withSea } from './sea.js'
 
 /** Nombres de photos superposées pour lesquels on prépare le sol. Les places en trop reçoivent une image transparente. */
 export const SLOTS = [3, 6, 9, 14]
@@ -156,13 +157,19 @@ class Ground {
     const provider = scene.globe._surface.tileProvider
     const set = provider._surfaceShaderSet
     Object.assign(this, { scene, compiler, context: scene.context, make: set.getShaderProgram.bind(set) })
+    // Le sol reçoit notre eau, même quand Cesium recompose son programme.
+    let source = withSea(set.baseFragmentShaderSource)
+    Object.defineProperty(set, 'baseFragmentShaderSource', { get: () => source, set: (v) => (source = withSea(v)) })
+    const sea = new Sea(scene)
     this.land = new Texture({
       context: this.context, pixelFormat: PixelFormat.RGBA, source: { width: 1, height: 1, arrayBufferView: new Uint8Array([0, 0, 0, 255]) },
     })
     set.getShaderProgram = (o) => {
       const count = o.numberOfDayTextures
+      const map = provider._uniformMaps[provider._usedDrawCommands - 1]
+      sea.dress(provider._drawCommands[provider._usedDrawCommands - 1].owner, map)
       if (!this.#usual(o, set)) return this.make(o)
-      const { properties } = provider._uniformMaps[provider._usedDrawCommands - 1]
+      const { properties } = map
       const mode = !o.showGroundAtmosphere || o.enableFog ? HAZE : o.perFragmentGroundAtmosphere ? SPACE : VEIL
       const packed = o.surfaceTile.renderedMesh.encoding.quantization
       const { slots, base } = this.#pick(mode, packed, count)

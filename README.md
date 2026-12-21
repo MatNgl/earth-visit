@@ -52,7 +52,7 @@ Hors de France, OpenStreetMap ne connaît pas toujours la hauteur des immeubles 
 
 L'interface imite le Liquid Glass d'Apple avec une vraie réfraction (`glass.js`). Seuls les navigateurs Chromium savent l'afficher ; Safari et Firefox reçoivent un verre dépoli.
 
-La fluidité tient à `gpu.js` : les programmes graphiques sont compilés en parallèle et à l'avance, au lieu de figer l'image en plein vol. Ce fichier s'appuie sur des rouages internes de Cesium, d'où la version figée dans `package.json` ; à revérifier avant toute mise à jour.
+L'eau est dessinée par `sea.js` : rides calées au sol, reflet du ciel et du soleil, contours exacts d'OpenStreetMap. La fluidité tient à `gpu.js` : les programmes graphiques sont compilés en parallèle et à l'avance, au lieu de figer l'image en plein vol. Ce fichier s'appuie sur des rouages internes de Cesium, d'où la version figée dans `package.json` ; à revérifier avant toute mise à jour.
 
 ## Rendu photoréaliste, en option
 

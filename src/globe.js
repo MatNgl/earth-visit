@@ -189,6 +189,8 @@ export function createGlobe(container, credits) {
   globe.lightingFadeInDistance = 1
   globe.maximumScreenSpaceError = 1.6
   globe.tileCacheSize = 400
+  // Temps accordé par image au chargement du sol. Cesium en prend 5, ce qui se voit à l'arrivée d'un voyage.
+  globe._surface._loadQueueTimeSlice = 1.5
   globe.preloadSiblings = true
   globe.depthTestAgainstTerrain = true
   globe.showWaterEffect = true
@@ -238,7 +240,7 @@ export function createGlobe(container, credits) {
     },
     /** En voyage, on saute les détails intermédiaires. La finesse revient peu à peu, sans rafale de dalles à l'arrivée. */
     travelling(on, dt) {
-      haste = clamp(haste + (on ? dt / 0.4 : -dt / 1.2), 0, 1)
+      haste = clamp(haste + (on ? dt / 0.4 : -dt / 3), 0, 1)
       globe.maximumScreenSpaceError = 1.6 * (5 / 1.6) ** haste
       globe.preloadSiblings = haste === 0
     },

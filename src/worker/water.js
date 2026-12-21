@@ -85,7 +85,8 @@ async function cutBridges(ctx, { z, x, y, size, flip = false }) {
  */
 export async function waveMask({ level, west, south, east, north }) {
   const z = level + 1
-  const size = 128
+  // Aux niveaux larges, un fleuve ne fait que quelques pixels : on double la finesse.
+  const size = level < 15 ? 256 : 128
   const x = Math.round(((west + 180) / 360) * 2 ** z)
   const yTop = latToY(north, z)
   const yLow = latToY(south, z)
